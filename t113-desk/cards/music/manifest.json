@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "music",
+  "name": "音乐",
+  "version": "1.4.0",
+  "description": "收听在线电台、收藏歌曲、播放本机音乐，遥控电脑切歌，查看封面和同步歌词。",
+  "author": "DSC",
+  "category": "audio",
+  "icon": "Music",
+  "accent": "#68BBA3",
+  "entry": "card.lua",
+  "refreshMs": 1000,
+  "surfaces": [
+    "preview",
+    "detail"
+  ],
+  "permissions": [],
+  "settings": []
+}

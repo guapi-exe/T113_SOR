@@ -1,0 +1,44 @@
+--- a/drivers/usb/sunxi_usb/manager/usb_msg_center.c
++++ b/drivers/usb/sunxi_usb/manager/usb_msg_center.c
+@@ -20,6 +20,7 @@
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/errno.h>
++#include <linux/err.h>
+ #include <linux/init.h>
+ #include <linux/timer.h>
+ #include <linux/list.h>
+@@ -119,9 +120,11 @@
+ #endif
+ 
+ #if defined(CONFIG_TYPEC)
+-	typec_set_data_role(port, TYPEC_HOST);
+-	typec_set_pwr_role(port, TYPEC_SOURCE);
+-	typec_set_vconn_role(port, TYPEC_SOURCE);
++	if (!IS_ERR_OR_NULL(port)) {
++		typec_set_data_role(port, TYPEC_HOST);
++		typec_set_pwr_role(port, TYPEC_SOURCE);
++		typec_set_vconn_role(port, TYPEC_SOURCE);
++	}
+ #endif
+ }
+ 
+@@ -184,11 +187,13 @@
+ #endif
+ 
+ #if defined(CONFIG_TYPEC)
+-	typec_set_data_role(port, TYPEC_DEVICE);
+-	typec_set_pwr_role(port, TYPEC_SINK);
+-
+-	cfg->port.partner = typec_register_partner(port, &desc);
+-	cfg->port.connected = true;
++	if (!IS_ERR_OR_NULL(port)) {
++		typec_set_data_role(port, TYPEC_DEVICE);
++		typec_set_pwr_role(port, TYPEC_SINK);
++
++		cfg->port.partner = typec_register_partner(port, &desc);
++		cfg->port.connected = !IS_ERR_OR_NULL(cfg->port.partner);
++	}
+ #endif
+ 
+ }

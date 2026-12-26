@@ -1,0 +1,18 @@
+#!/bin/sh
+echo "------run rc.modules file-----"
+export boot_partition=$(fw_printenv -n boot_partition 2>/dev/null)
+if [ x${boot_partition} == xboot ];then 
+	/sbin/insmod /lib/modules/5.4.61/usb-storage.ko
+	/sbin/insmod /lib/modules/5.4.61/sunxi_gpadc.ko
+	/sbin/insmod /lib/modules/5.4.61/gt9xxnew_ts.ko
+fi
+
+# U11 is connected to SDC1. The Allwinner BSP powers the module and rescans the bus.
+# Don't put AIC firmware upload / wlan0 probing on the display or ADB critical path.
+# rc.modules is sourced by rcS: keep the original order inside a detached subshell.
+(
+    aic_moddir=/lib/modules/$(uname -r)
+    if /sbin/insmod "$aic_moddir/aic8800_bsp.ko" && /sbin/insmod "$aic_moddir/aic8800_fdrv.ko"; then
+        /usr/sbin/aic-wlan-start
+    fi
+) </dev/null >/tmp/dsc-wireless-init.log 2>&1 &

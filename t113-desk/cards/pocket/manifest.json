@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "pocket",
+  "name": "游戏库",
+  "version": "1.0.0",
+  "description": "在屏幕上打开游戏库，或接着上次的进度继续玩。",
+  "author": "DSC",
+  "category": "utility",
+  "icon": "Gamepad2",
+  "accent": "#A9B4D6",
+  "entry": "card.lua",
+  "refreshMs": 60000,
+  "surfaces": [
+    "preview",
+    "detail"
+  ],
+  "permissions": [
+    "storage.state"
+  ],
+  "settings": []
+}

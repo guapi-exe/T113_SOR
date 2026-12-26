@@ -1,0 +1,86 @@
+#ifndef DSC_LCD_WATCH_H
+#define DSC_LCD_WATCH_H
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The mgr0 err[] counter tracks missed safe periods. Only sample the
+ * err:/irq: pair for the live LCD output, never an HDMI or disabled head. */
+typedef struct { unsigned long long irq; unsigned err; } LcdSample;
+typedef enum { LCD_OK, LCD_STALLED, LCD_INTERMITTENT } LcdAction;
+typedef struct {
+    LcdSample last;
+    uint64_t at, retry_after;
+    unsigned bad, stuck, attempts, clean;
+    int valid, latched;
+    uint8_t recent[60];
+    unsigned records, affected, intermittent, quiet_run;
+    int intermittent_latched;
+} LcdWatch;
+static inline int lcd_read_sample(const char *lcd,LcdSample *out){
+    if(!lcd)return 0;
+    const char *line=strchr(lcd,'\n');
+    if(!line)return 0;
+    return sscanf(line+1," err:%u skip:%*u irq:%llu",&out->err,&out->irq)==2;
+}
+static inline int lcd_stuck(LcdSample a,LcdSample b){
+    return b.irq>a.irq && b.err>=a.err && b.irq-a.irq>=30 && b.irq-a.irq<=180 &&
+           b.irq-a.irq==b.err-a.err;
+}
+/* A marginal output can fail once per clock update, work on a static
+ * page and fail again on the next transition. Require distributed
+ * evidence, not just a large delta on one transition. One sample/sec. */
+static inline void lcd_history(LcdWatch *w, unsigned total, unsigned errors, int eligible){
+    w->affected=w->intermittent=0;
+    if(!eligible || total<30 || total>120 || errors>total){
+        w->records=w->quiet_run=0;
+        return;
+    }
+    if(!errors){
+        if(w->quiet_run<300)w->quiet_run++;
+        if(w->quiet_run>=300)w->intermittent_latched=0;
+    }else w->quiet_run=0;
+    if(w->records<sizeof(w->recent))w->records++;
+    memmove(w->recent+1,w->recent,w->records-1);
+    /* Near-total stalls have their own stricter confirmation below. */
+    w->recent[0]=(uint8_t)(errors>=total-total/10?0:errors);
+    unsigned score=0,early=0,latest=0;
+    for(unsigned i=0;i<w->records;i++)if(w->recent[i]){
+        w->affected++;
+        score+=w->recent[i]>4?4:w->recent[i];
+        if(i>=30)early++;
+        if(i<5)latest++;
+    }
+    w->intermittent=early>=3 && latest>=3 && w->affected>=12 && score>=24;
+}
+/* One attempt per incident. Share a ten-minute cooldown; intermittent
+ * faults also require five clean minutes before another idle check. */
+static inline LcdAction lcd_watch_tick(LcdWatch *w, LcdSample now, uint64_t ms, int valid,
+                                 int eligible, int idle, unsigned *total, unsigned *errors){
+    int adjacent=valid && w->valid && ms>w->at && ms-w->at<=3000 &&
+                 now.irq>=w->last.irq && now.irq-w->last.irq<=180 && now.err>=w->last.err;
+    *total=adjacent?(unsigned)(now.irq-w->last.irq):0;
+    *errors=adjacent?now.err-w->last.err:0;
+    if(*errors>*total){*total=0;*errors=0;}
+    lcd_history(w,*total,*errors,eligible);
+    if(*total>=30 && *errors>=*total-*total/10){if(w->bad<2)w->bad++;}else w->bad=0;
+    if(*total>=30 && !*errors){if(w->clean<30)w->clean++;}else w->clean=0;
+    if(w->clean>=30)w->latched=0;
+    if(eligible && adjacent && lcd_stuck(w->last,now)){
+        if(w->stuck<6)w->stuck++;
+    }else w->stuck=0;
+    w->at=ms;w->last=now;w->valid=valid;
+    if(w->latched || ms<w->retry_after)return LCD_OK;
+    LcdAction action=LCD_STALLED;
+    if(w->stuck<6){
+        if(!idle || !w->recent[0] || !w->intermittent || w->intermittent_latched)return LCD_OK;
+        w->intermittent_latched=1;
+        action=LCD_INTERMITTENT;
+    }
+    /* A failed intermittent check must not permanently mask a later
+     * full stall just because the signal never became completely clean. */
+    w->attempts++;w->latched=(action==LCD_STALLED);w->retry_after=ms+600000;
+    w->stuck=w->records=0;w->valid=0;
+    return action;
+}
+#endif

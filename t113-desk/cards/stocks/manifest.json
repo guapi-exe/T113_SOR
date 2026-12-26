@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "stocks",
+  "name": "行情观察",
+  "version": "1.0.0",
+  "description": "由设备直接请求已配置的行情源；断网展示带时间的缓存。",
+  "author": "DSC",
+  "category": "finance",
+  "icon": "TrendingUp",
+  "accent": "#F4CD88",
+  "entry": "card.lua",
+  "refreshMs": 10000,
+  "permissions": [
+    "stocks.quote",
+    "storage.state"
+  ],
+  "settings": []
+}

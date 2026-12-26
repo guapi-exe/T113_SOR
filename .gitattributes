@@ -1,0 +1,12 @@
+* text=auto eol=lf
+# Vendored inputs and assets have byte-for-byte checksums in the source manifests.
+t113-desk/vendor/** -text
+t113-desk/assets/** -text
+*.sh text eol=lf
+*.pem -text
+*.patch -text
+*.png binary
+*.jpg binary
+*.gif binary
+*.otf binary
+*.svg -text

@@ -1,0 +1,127 @@
+{
+  "stb": {
+    "url": "https://github.com/nothings/stb",
+    "version": "2.34",
+    "license": "../licenses/stb-image.txt",
+    "filesSha256": {"stb_image.h": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"}
+  },
+  "libxnes": {
+    "url": "https://github.com/xboot/libxnes",
+    "license": "libxnes/LICENSE",
+    "localChanges": "DSC: portable C switches, local includes, exact NTSC iNES validation, bounded banks, CHR RAM initialization and frame budget.",
+    "gitTree": "45cab8022732542d0a8c6eddd4fb26c393744afe",
+    "filesSha256": {
+      "LICENSE": "b6ed317078ede8ca0728f8f461c3808e14416afe5a3c56290af66293ef5b2ca2",
+      "src/apu.c": "bafbe0262df828e01dfaad2d5c989968c0be2035883fa6c992af7b7625726d5b",
+      "src/apu.h": "4791588e8ecb03fc9407cc80f042e6ff9cc5fa982bcfce35fcd1a84215fdd0bb",
+      "src/cartridge.c": "dbb40bf4262a6c4b8be3b967dbc05409658e3bae560a3bb2ab8ab39fd0ee59c4",
+      "src/cartridge.h": "e3907c2a00158b42146eeeba753f37175cff78d87124830b2d124f6c0d8dc7cf",
+      "src/controller.c": "62c2dff132d259ad4fb593b79938c29e5edf3ad4ab7e233fcd62fd9164bedf23",
+      "src/controller.h": "4f15b1646891409997227ef40f2bb75c24001e20804881a9f745275c0f20f5ba",
+      "src/cpu.c": "961c9cb445248e3c190dac7b80759e3770e6413ad0f9ea666246bde19741fb0e",
+      "src/cpu.h": "6d23d5dfed8d6e4e803d9699d3a9a7ebdd30fd5306ef02779219e13f6691a269",
+      "src/dma.c": "187170baf32ba939b8b3f9c55fc18ba9e16b25e0f722496ddf84ac5a1e6aeaaa",
+      "src/dma.h": "6d682ac6240fc5be98e6d847912235b7d52d8a468dcabaa7e9fd6516843bbb6a",
+      "src/mapper/mapper0.c": "ffadb4ffa88bacbf15f1562f833167ffad6e89d8b82664b914efc3251168d612",
+      "src/mapper/mapper1.c": "4b2c7d0a96f1253f69f42bd4a6c0bb35fdbb4136d5f7122ce77dd55ccda43898",
+      "src/mapper/mapper113.c": "7bcec107aab82cc04e4031f20814313cedbfb7b2bc65f674ec97d4f97fa620b3",
+      "src/mapper/mapper140.c": "e78630d29e5d8698a9ae5daac36c29e4fbf0baab577e80bb6371f2224615be3f",
+      "src/mapper/mapper15.c": "fc64aac6517c5b7c39daf4eab14d6017f5955019a3f62bfd1ef10b257f84ecb0",
+      "src/mapper/mapper177.c": "0ca825ea251b28c99442d09f051bcba709636920e3cf97e36e770202892944e1",
+      "src/mapper/mapper2.c": "506bc143359b8b23bbe9555dc438672b50b1ecf9413e6af37c6d3e31e8d50cda",
+      "src/mapper/mapper225.c": "f0ec5d9addc70022aac3e9092661624fa64c6e4af0569889517f0ce22cc5e1df",
+      "src/mapper/mapper241.c": "6dae52151e39b466fca709b256ff4a73ec9cd693ee98689725c112daf214decf",
+      "src/mapper/mapper3.c": "f39a5cdfa980e53df78d28aebc2998e26e20eb0d0cecd4741b73d0d83968fbd8",
+      "src/mapper/mapper4.c": "1abfbe84cab3d727654756bde14ee8c33ebd8bbcbe02064ac844c0f9f2bb140d",
+      "src/mapper/mapper66.c": "0bb1c2206401053765538f7f22314d6a397a9b1222ce19d3e96a1d5d1edf4c2b",
+      "src/mapper/mapper7.c": "644088aeee45aeb2d2e2cf0ac357660a520ed96a0e87f86169e8ef4e539e9626",
+      "src/mapper/mapper79.c": "f9c258e1579e64cd080169805eacd44d631d49ec58c4ed8344f5b11d508363f1",
+      "src/mapper/mapper87.c": "4559cb8d26750b60e4f0cb06e799fbc4cdb9b8fbaf271a415434f62f410d7be8",
+      "src/ppu.c": "a3ab30ead45f03da5df80244c2e3c51f2d293dfbd5e47bb1df7f3560c058b0d6",
+      "src/ppu.h": "a31d5b01dc7eb907039c7ecda78823aa364d949727217e096f00d0462b97d5eb",
+      "src/xnes.c": "d79c330f518a07e3c47f6b709c9bfc5061f30ec504195f37e4111d3a25c31316",
+      "src/xnes.h": "68014775fe4d787e5618f5946d3729e5917043095c029f01e492c166fb8ea493",
+      "src/xnesconf.h": "d5416676418f0d226df62b6e96df449e6d0ffaa2117cfc83dcb796252e61739d"
+    }
+  },
+  "skyemu": {
+    "url": "https://github.com/skylersaleh/SkyEmu",
+    "license": "skyemu/LICENSE",
+    "biosSource": "https://github.com/Cult-of-GBA/BIOS",
+    "biosLicense": "skyemu/BIOS-LICENSE",
+    "localChanges": "DSC: GBA core only, built-in replacement BIOS, caller-managed ROM and save buffers, no external file loading or log output, bounded frame loop.",
+    "gitTree": "c40cef7797143a37ae57dc771cd32899e02191f9",
+    "filesSha256": {
+      "BIOS-LICENSE": "761675b95595be4c2e452876a9c414479da22089f7ccf5a6613ca40a1c80675d",
+      "LICENSE": "1f91405749a4baea5d57b812f4c995949c5008d77a6804d956be82c40b5c5e00",
+      "src/arm7.h": "ca91de27c5d84e2c6804a2ae33534fc2a9a2bf29f359073d533576f0b1050b86",
+      "src/gba.h": "96272bcc342e51805f63cb7e5acb2c5a3b7ccdd03a354e4dbcafaf168b1fc634",
+      "src/gba_bios.h": "8e35712befc2a2f9f69802e99b9b1e6fd4bede63c4a4f6c3f42ed71b727872e9",
+      "src/sb_types.h": "21a36a16b96301ff5be084baaa19e67cc87588b9202b322c140c8bc7b05662bb"
+    }
+  },
+  "binjgb": {
+    "commit": "666cb0c8cd52b9a34fcea8f4b3ff00f26dcba447",
+    "url": "https://github.com/binji/binjgb",
+    "license": "binjgb/LICENSE",
+    "localChanges": "DSC: single exact-size cartridge, bounded banking, recoverable errors, no SGB, MBC2 dirty tracking",
+    "filesSha256": {
+      "LICENSE": "5a7b61a51a5efb789721b3480b502f324094911aeca46937956c561b52638009",
+      "builtin-palettes.def": "6472762cdd1822a5fb22b456bb8a33be376787888525e4a3b05895fea345791b",
+      "common.c": "403f6422646287d22c41c339a0b10857a76c044d8e5abcc14482f3ee8f4fec52",
+      "common.h": "e158def6542ad2c76060e16a968c2ddea359d8ab18ce3900a471f4247dc1e86e",
+      "emulator.c": "04e9216e8f29a0aca458690d7d96b18c65bc1377813c0067417caebe7d19de4c",
+      "emulator.h": "89e254e3281a246bc202609f593d22fd13a3e2b67bd2122067a14717f9a4ae8e",
+      "memory.h": "67fd974b77824476cd2a5a014ae7c9f3724afec59173dbd0080aeb2628985c30"
+    }
+  },
+  "libvterm": {
+    "version": "0.3.3",
+    "url": "https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz",
+    "sha512": "0117f71988d2c3c1b5e46d0778ce491a8ab9033f3afc9a9905b6d52d0e2adb59ee101667826281470e4c9de5178cbe966f4ecb2c7673e9644c7ca3508491bb49",
+    "license": "libvterm/LICENSE"
+  },
+  "lua": {
+    "version": "5.4.9",
+    "url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz",
+    "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6",
+    "license": "lua/doc/readme.html"
+  },
+  "lvgl": {
+    "version": "8.1.0",
+    "sourceArchive": "package-7f4072cfded9.tar.gz",
+    "sourceCommit": "7f4072cfded97aef8d6ace123056f9f8a7dcebfc",
+    "license": "lvgl/LICENCE.txt",
+    "localPatches": [
+      {
+        "file": "lvgl/src/extra/libs/freetype/lv_freetype.c",
+        "patch": "patches/lvgl-8.1.0-freetype-image-cache.patch",
+        "upstreamSha256": "9a994430f1627d39b59e47f72c549a6b9e0fa65929fefc15893af2c4e012560f",
+        "patchedSha256": "fe68282fdff8e446a3de2e75430cc18ef8ca4e7e1b486c41389155094d21cc3c"
+      }
+    ]
+  },
+  "cjson": {
+    "version": "1.7.19",
+    "url": "https://github.com/DaveGamble/cJSON",
+    "commit": "c859b25da02955fef659d658b8f324b5cde87be3",
+    "filesSha256": {
+      "cJSON.c": "298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d",
+      "cJSON.h": "25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee",
+      "LICENSE": "a36dda207c36db5818729c54e7ad4e8b0c6fba847491ba64f372c1a2037b6d5c"
+    },
+    "license": "cjson/LICENSE"
+  },
+  "t113-uapi": {
+    "sourceArchive": "lvgl-optimized-kit.zip",
+    "sourceDirectory": "src/optimization",
+    "filesSha256": {
+      "COPYING-GPL-2.0.txt": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+      "dma-buf.h": "d570a28d81037df67a9e6d6c8fa5569dc4d8d6c64d7ae1e6f2812d16406f0e9a",
+      "g2d_driver.h": "af9cc10fadbe743589a6827ed9b86469ee367a153e545d3329610f7417199b42",
+      "ion.h": "e3eab549b30a8dbff21613fa406b668f133b2406e4ea522f6211d03720fcf47f",
+      "sunxi_display2.h": "25bd55aace802d91ca5959afde017952a1a0cc92709915a03a62acb3deb339a8"
+    },
+    "license": "t113-uapi/COPYING-GPL-2.0.txt; individual headers retain their upstream notices"
+  }
+}

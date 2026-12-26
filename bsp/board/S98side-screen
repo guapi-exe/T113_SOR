@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# rcS recognizes this genuine rc.common entry. Lifecycle dispatch is framework-owned.
+helper=/mnt/UDISK/side-screen/service.sh
+run_service() {
+    if [ ! -r "$helper" ]; then
+        echo 'Side-screen service helper is unavailable' >&2
+        return 1
+    fi
+    /bin/sh "$helper" "$1"
+}
+start() { run_service start; }
+stop() { run_service stop; }
+restart() { run_service restart; }
+boot() { run_service start; }
+shutdown() { run_service stop; }

@@ -1,0 +1,106 @@
+{
+  "repository": "https://github.com/cookiesheep/whale-on-desk",
+  "commit": "d50a2e45eddcb6cd1483820f9c4c1e8991913581",
+  "license": "MIT",
+  "files": [
+    {
+      "state": "idle",
+      "file": "assets/idle.gif",
+      "bytes": 39977,
+      "size": [
+        320,
+        320
+      ],
+      "frames": 16,
+      "durationMs": [
+        130,
+        120,
+        130,
+        120,
+        130,
+        120,
+        130,
+        120,
+        130,
+        120,
+        130,
+        120,
+        130,
+        120,
+        130,
+        130
+      ],
+      "loopMs": 2010,
+      "transparent": true,
+      "sha256": "7ec1bedcfc08f309f8a7651e4f56d0893de0ccf1c73a6acfe2c39220abbbfea6"
+    },
+    {
+      "state": "think",
+      "file": "assets/think.gif",
+      "bytes": 23014,
+      "size": [
+        320,
+        320
+      ],
+      "frames": 8,
+      "durationMs": [
+        170,
+        160,
+        170,
+        170,
+        160,
+        170,
+        170,
+        170
+      ],
+      "loopMs": 1340,
+      "transparent": true,
+      "sha256": "868a7782b8e1d178022c0c6123f7807ef87d1e3b45c9642e786af39688133242"
+    },
+    {
+      "state": "celebrate",
+      "file": "assets/celebrate.gif",
+      "bytes": 27100,
+      "size": [
+        320,
+        320
+      ],
+      "frames": 8,
+      "durationMs": [
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100,
+        100
+      ],
+      "loopMs": 800,
+      "transparent": true,
+      "sha256": "07c1fa61070084b3f679295464de121fa5e2fa3f14fcc6d5e8f567ca3603fd13"
+    },
+    {
+      "state": "error-spiral",
+      "file": "assets/error-spiral.gif",
+      "bytes": 20123,
+      "size": [
+        320,
+        320
+      ],
+      "frames": 6,
+      "durationMs": [
+        130,
+        120,
+        130,
+        120,
+        130,
+        130
+      ],
+      "loopMs": 760,
+      "transparent": true,
+      "sha256": "948c36485142d9b31b551965a6a0cf06260de9d8c13d4cec80ccf30a2a13d0df"
+    }
+  ],
+  "changes": "Original GIF bytes embedded unchanged in C arrays; no project runtime or executables copied."
+}

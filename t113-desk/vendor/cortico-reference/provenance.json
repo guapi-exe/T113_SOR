@@ -1,0 +1,39 @@
+{
+  "repository": "https://github.com/Pal-AI-Lab/Cortico",
+  "commit": "2b18fd247783e0c59c189d1a303678910579e288",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 Phantivia",
+  "purpose": "Exact reference excerpts (complete files), not a bundled executable TypeScript runtime. Native bounded C99 adaptation uses selected concepts only.",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1066,
+      "sha256": "b8b2d2aa3b247cd0862b19df2030545859223934a5cad7321fe6ec97eaea725d",
+      "sourceUrl": "https://github.com/Pal-AI-Lab/Cortico/blob/2b18fd247783e0c59c189d1a303678910579e288/LICENSE"
+    },
+    {
+      "path": "src/core/bus.ts",
+      "bytes": 12605,
+      "sha256": "d9bd061847ba84c75604de6d0984635d5f2a017d27a822cfb506cd5549234c00",
+      "sourceUrl": "https://github.com/Pal-AI-Lab/Cortico/blob/2b18fd247783e0c59c189d1a303678910579e288/src/core/bus.ts"
+    },
+    {
+      "path": "src/core/types.ts",
+      "bytes": 53358,
+      "sha256": "b2abb55481e75083e2240590a88e8195df2114a2021699c77fd4ede39baded88",
+      "sourceUrl": "https://github.com/Pal-AI-Lab/Cortico/blob/2b18fd247783e0c59c189d1a303678910579e288/src/core/types.ts"
+    },
+    {
+      "path": "src/core/loop.ts",
+      "bytes": 104330,
+      "sha256": "02f8ed2fc2b7f9f294daa8ea19e3f3817dce435c0a5a0f839ab5b3cb6b436009",
+      "sourceUrl": "https://github.com/Pal-AI-Lab/Cortico/blob/2b18fd247783e0c59c189d1a303678910579e288/src/core/loop.ts"
+    },
+    {
+      "path": "bots/cormini/persona/workspaceTools.ts",
+      "bytes": 30387,
+      "sha256": "b25a3a97af7c86306ed27141f2baa8758598438c8fe38035e9ffd731baf50f89",
+      "sourceUrl": "https://github.com/Pal-AI-Lab/Cortico/blob/2b18fd247783e0c59c189d1a303678910579e288/bots/cormini/persona/workspaceTools.ts"
+    }
+  ]
+}

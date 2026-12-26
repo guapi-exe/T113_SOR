@@ -1,0 +1,5 @@
+Kenney Interface Sounds — confirmation_002
+Creative Commons CC0 1.0 Universal
+https://kenney.nl/assets/interface-sounds
+https://creativecommons.org/publicdomain/zero/1.0/
+Source WAV: https://raw.githubusercontent.com/Calinou/kenney-interface-sounds/4596a49eaf5a533948d49a47467f606bcdea70ff/addons/kenney_interface_sounds/confirmation_002.wav

@@ -1,0 +1,73 @@
+[
+  {
+    "package": "libevent2-7",
+    "version": "2.1.11-1",
+    "license": "BSD-3-Clause",
+    "url": "https://archive.openwrt.org/releases/19.07.10/packages/arm_cortex-a7_neon-vfpv4/base/libevent2-7_2.1.11-1_arm_cortex-a7_neon-vfpv4.ipk",
+    "sha256": "e7df77bf47d5577d2718059abf87c614b94a4571012a97b1803649afcac63ca4",
+    "size": 92747,
+    "files": [
+      "usr/lib/libevent-2.1.so.7",
+      "usr/lib/libevent-2.1.so.7.0.0"
+    ]
+  },
+  {
+    "package": "libncurses6",
+    "version": "6.1-5",
+    "license": "MIT",
+    "url": "https://archive.openwrt.org/releases/19.07.10/packages/arm_cortex-a7_neon-vfpv4/base/libncurses6_6.1-5_arm_cortex-a7_neon-vfpv4.ipk",
+    "sha256": "0a6d6ce7cf5c3f1735f0e4d4ea21b91c179f9697624f5ac80047d32c4c1ee697",
+    "size": 151945,
+    "files": [
+      "usr/lib/libform.so.6",
+      "usr/lib/libform.so.6.1",
+      "usr/lib/libformw.so.6",
+      "usr/lib/libformw.so.6.1",
+      "usr/lib/libmenu.so.6",
+      "usr/lib/libmenu.so.6.1",
+      "usr/lib/libmenuw.so.6",
+      "usr/lib/libmenuw.so.6.1",
+      "usr/lib/libncurses.so.6",
+      "usr/lib/libncurses.so.6.1",
+      "usr/lib/libncursesw.so.6",
+      "usr/lib/libncursesw.so.6.1",
+      "usr/lib/libpanel.so.6",
+      "usr/lib/libpanel.so.6.1",
+      "usr/lib/libpanelw.so.6",
+      "usr/lib/libpanelw.so.6.1"
+    ]
+  },
+  {
+    "package": "terminfo",
+    "version": "6.1-5",
+    "license": "MIT",
+    "url": "https://archive.openwrt.org/releases/19.07.10/packages/arm_cortex-a7_neon-vfpv4/base/terminfo_6.1-5_arm_cortex-a7_neon-vfpv4.ipk",
+    "sha256": "638e31316256ce96c78c84853265c09b49a57caa305683ffee67ca72d7e07e1f",
+    "size": 6876,
+    "files": [
+      "usr/share/terminfo/a/ansi",
+      "usr/share/terminfo/d/dumb",
+      "usr/share/terminfo/l/linux",
+      "usr/share/terminfo/r/rxvt",
+      "usr/share/terminfo/r/rxvt-unicode",
+      "usr/share/terminfo/s/screen",
+      "usr/share/terminfo/v/vt100",
+      "usr/share/terminfo/v/vt102",
+      "usr/share/terminfo/x/xterm",
+      "usr/share/terminfo/x/xterm-256color",
+      "usr/share/terminfo/x/xterm-color"
+    ]
+  },
+  {
+    "package": "tmux",
+    "version": "2.9a-1",
+    "license": "ISC",
+    "url": "https://archive.openwrt.org/releases/19.07.10/packages/arm_cortex-a7_neon-vfpv4/packages/tmux_2.9a-1_arm_cortex-a7_neon-vfpv4.ipk",
+    "sha256": "ddbc80ff7b957f56bfde15ef5adcb8c3d9c44d8ce0692c895892d2538b3df7a4",
+    "size": 197891,
+    "files": [
+      "lib/upgrade/keep.d/tmux",
+      "usr/bin/tmux"
+    ]
+  }
+]

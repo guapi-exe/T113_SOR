@@ -1,0 +1,14 @@
+#!/bin/sh
+# The SD root and settings share the journalled ext4 filesystem.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+mkdir -p /dev/pts /dev/shm /tmp/run /tmp/lock /tmp/log /tmp/sockets
+mount -t devpts -o gid=5,mode=620 devpts /dev/pts
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm
+mount -o bind /data/side-storage /mnt/UDISK
+echo 'T113_TF_ROOT mounted ext4 and persistent settings' >/dev/console
+exec /sbin/init

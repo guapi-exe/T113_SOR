@@ -1,0 +1,382 @@
+{
+  "source": "https://github.com/lucide-icons/lucide",
+  "package": "lucide-react",
+  "version": "0.468.0",
+  "strokeWidth": 2,
+  "canvas": 24,
+  "maskSize": 64,
+  "oversample": 8,
+  "icons": [
+    {
+      "name": "monitor",
+      "svgSha256": "2b95c47142ea8ed5fd3ecd522c22189eefd079e83539c5b61f4951a03e152ec9",
+      "alphaSha256": "1add80d1823c9b0378e5eecc5304f6b322d436c7bb9a5d241a4f5194167d58a2"
+    },
+    {
+      "name": "copy",
+      "svgSha256": "88e5cdbe419c8f22a51cac7b8b62af3d68062f4dfaceacd539730c887ad08ebb",
+      "alphaSha256": "a65de2f5aa8e63cc2186ae5581ecd058cf80a894e337eec7ce910a24468ee1ea"
+    },
+    {
+      "name": "wifi",
+      "svgSha256": "88a5715a843d7b82ec355498154d0dc8876efd40a8e107dcae6c4f11c3f54849",
+      "alphaSha256": "7a7d0714234f02f34dc4de3a8605b6871d83087fdbe75d7e57d53fcd478ef11f"
+    },
+    {
+      "name": "sun",
+      "svgSha256": "e186eb03a81f3018aad838ac4be650ff6caa68cf2a39c30fd15e3182c94ebf6f",
+      "alphaSha256": "8145833c50e622c92d6babd408209d10eac497e06d0d3698eb4232e3fca8256d"
+    },
+    {
+      "name": "volume-2",
+      "svgSha256": "bdbbb05ad96c8224df3c526fe3d733857ed817331ae3aceb6dbb314b5f5a2d54",
+      "alphaSha256": "f3a407d016d20a1ac4803d6c508e10240531b3894958467ac6fb0a4ea8d37b76"
+    },
+    {
+      "name": "moon",
+      "svgSha256": "1a853479208f829abd202d5f29f94c264ae608116c0045238e52d8ca6c158de1",
+      "alphaSha256": "0d632ebedd8b9e03f346f1ae8f75d23b0ab425fdb410cd89978e93deeba6e086"
+    },
+    {
+      "name": "settings",
+      "svgSha256": "c8951788c7450cd5f7e24dad98d8ccf90919fb762c04dd6df7e7cfe571bebb38",
+      "alphaSha256": "9a49d7056d5e3a086addaa014c410c758e17d27406a9e7d4f66e3d8be53fe947"
+    },
+    {
+      "name": "x",
+      "svgSha256": "3a7cdc04f135d19fe1482154d1e55f292b374908c71e30c5a2322f639edb6cab",
+      "alphaSha256": "9ec1704e321da9ff0e255b1f25491bd63ca693298dfc26ca61caeb74bad35992"
+    },
+    {
+      "name": "chevron-left",
+      "svgSha256": "4481f990b94ed5971bb60a286c39e74bbb8f6d642e60e6c8ab5fc6fbc9d38265",
+      "alphaSha256": "028ead1e50c358f56f4039c54e93c36b758876385f580ca89a00c22601d39be9"
+    },
+    {
+      "name": "clock",
+      "svgSha256": "6c8adcc0e469c6edcd60f6cfe7f9c382d4f77b8310bff4df446967dec9a9775c",
+      "alphaSha256": "94033ef1cdc861958c47b092fd2b1374f30e29607868240f605655674489c9be"
+    },
+    {
+      "name": "hourglass",
+      "svgSha256": "fb8f263b7da411e6f235da740cf45de16f99ae0ffed4336a67ea757b795a2ab2",
+      "alphaSha256": "9a4a750338cb4250fb5417796637eae47cd888189cb5ba2d69508ac025ea9a2e"
+    },
+    {
+      "name": "timer",
+      "svgSha256": "8d065ffdbf94f2a33860210ff280ac54f920991039f9a92397c97b62291706ca",
+      "alphaSha256": "614b3815dc36556ef61cddc635580493c3d622ff9d419f833cead5177d2c28a3"
+    },
+    {
+      "name": "alarm-clock",
+      "svgSha256": "57c86bf5c255ffed4ee55102bc329f8557f8b241def3210b252937705a897cc5",
+      "alphaSha256": "66fbe7ab1d51401cc1c55b56d753901f41594e0416e80bfd7637edcd3451b687"
+    },
+    {
+      "name": "cpu",
+      "svgSha256": "2abcfda52bf047fe82a9ee0c5b7d8ab676c26d840b6e3bf15d3edc3cb37ba1db",
+      "alphaSha256": "d2396b85fd7431fe3914ca88f4e754c1bef1b27dd12aed405a25c0b3ab4106bd"
+    },
+    {
+      "name": "memory-stick",
+      "svgSha256": "86eb26547963562aaa589799ffdf00c47dd2a624dfa1a31d3c48df502eb96eb6",
+      "alphaSha256": "a40f02b3eea77151f5d5b7f5698f6506052868caffd4df1abb2f3aa58baf90f7"
+    },
+    {
+      "name": "thermometer",
+      "svgSha256": "6587dd7ca286a2d223acb4d5cd000eb0b99815f098f016e97d05afb46d2569a7",
+      "alphaSha256": "fc67168840725a9e9380aecf0b3af5f55dfa84f6a942ca6d285fbc8c09bc7242"
+    },
+    {
+      "name": "activity",
+      "svgSha256": "698a89df694fc216948cdaed3e968a79da9aed637d47398589d50078eded4b96",
+      "alphaSha256": "80fb3faf6b3840f717c385e33f58257a0f248748d16cc656cef00bb04a556b06"
+    },
+    {
+      "name": "network",
+      "svgSha256": "38d28523a3f85f24e65b2686efb2cc0d8818ffda9166d7d16a4087b176fa694a",
+      "alphaSha256": "a272edb68bbb7a95639ef6dcf44173b0b32b5d0390cbc4bf3a334b5ccb51a792"
+    },
+    {
+      "name": "file-text",
+      "svgSha256": "2b549ac41e9d607420620b5335811395b81eb3b5e6695df808810959f0acc0e6",
+      "alphaSha256": "93b5e0761fa86f1bf79bcfc6ec11077b331ca1e19696ce309c76891dce3d31c2"
+    },
+    {
+      "name": "square-check",
+      "svgSha256": "6c8becde5430b16e683f1fe680cf8e3a4620fe37c83bc621f7c9271c0989fd0a",
+      "alphaSha256": "63117602dcfe132dcfd58f7c627e75c0a3b62ab99660a68baa67fa848aded6ea"
+    },
+    {
+      "name": "timer-reset",
+      "svgSha256": "5fc493efa765411d9fc56a9fc6b2e60ba8426284708a5014b7ff99cead4e1d0b",
+      "alphaSha256": "16cdf4f26ffcde0e236d0b95390581b6d46fd5fbe7640de897c66b0663faf92f"
+    },
+    {
+      "name": "minus",
+      "svgSha256": "450f84cef9d2223f3720ffe5c80ebe45db1891fb79eab7823897b86cacb26af8",
+      "alphaSha256": "45cde5b98bb58b2434b29bfe94080902a15d71ee7227ac153a24102c46093820"
+    },
+    {
+      "name": "plus",
+      "svgSha256": "c0c9490e8f33a47cc4d5d776838365a3b02b84555d5b3441ea7c2279c48c3ccf",
+      "alphaSha256": "74de2195af21becbd69aa6fb017acd918aae2954fb313614bf0e537ea396cf14"
+    },
+    {
+      "name": "circle-play",
+      "svgSha256": "2474800d43cad1de32d1ea6265a3b5db826db9731e5b1347d3b682329271ab3e",
+      "alphaSha256": "fa25c135ae1fe402aea245ce85b38f322c27fbeaaf82815061cc279388b7b778"
+    },
+    {
+      "name": "fan",
+      "svgSha256": "8bfcf3c6e25237358761ce69a8c44c75da53c547f98a6f5e0a5bdf9767261903",
+      "alphaSha256": "7b75d0461636c87096c1266ea4d40d06a64963e9381c8469bd0a387274763cb8"
+    },
+    {
+      "name": "arrow-down",
+      "svgSha256": "9cfc68cb5ba8273000452cadc6e9348c8d5789c48de5b5de17a434b101595434",
+      "alphaSha256": "a04864bd5b9b437b49357ec38c08fd197361c5abef3630b0293a4ca5f5552795"
+    },
+    {
+      "name": "arrow-up",
+      "svgSha256": "941660a5961bbb2074adc2b87ce8506a16d5f00da3e99d4e79ff0a26912ef426",
+      "alphaSha256": "0858381ac2d126568d64b930132dfb582b0858b241f326b5f905ff99051d7a71"
+    },
+    {
+      "name": "map-pin",
+      "svgSha256": "c1e955c85b086cb9bfba91b97b99f6b9249a3db5e66c6f5142714b745cd6cfe5",
+      "alphaSha256": "80c85234c8c69b08df8e2e5aafceebf511f38528474d84f6ad8cec56da6018ee"
+    },
+    {
+      "name": "chevron-right",
+      "svgSha256": "73cc92190a6c85fd74115cf9a31d3fd580508b2695bcceb15405d0cc8fd11313",
+      "alphaSha256": "a916eb3ddcc16acfdce2bb2e535318c0aa5453060c107df8cfa7d759b4568c8c"
+    },
+    {
+      "name": "chevron-down",
+      "svgSha256": "942296f13ef58d02dd718f5cb157b1cd119582a2d258c0e994cb15a8b35c693d",
+      "alphaSha256": "b16a35f72643584a6031c880e56e6efc2685039aac5fd24812691a644ac926a2"
+    },
+    {
+      "name": "refresh-cw",
+      "svgSha256": "ae50489a9427818e80bf8ba7a1ddd90b39201d5023d8b5e733727fb8095055eb",
+      "alphaSha256": "9d944fcd3eeb62b48536b0c53b2dbea9f756eecf3688f0565d67af1a03b48a24"
+    },
+    {
+      "name": "wind",
+      "svgSha256": "d486e086d17aaa27cb6c8456c76339e0dac8f4974687b847e927824bccbe51a6",
+      "alphaSha256": "516c3a9eebc07d7540016f4bf6af3afbda441f6d512256ecd66ff019d76f0232"
+    },
+    {
+      "name": "droplet",
+      "svgSha256": "08857d5febea523f06b05b147c6675b9f46fccf8992e3e819e2e873a72f80b0e",
+      "alphaSha256": "10f9dbdac26e9a6af7993b6782ac5bb29b1b65ea717f09ee592e559f135848e6"
+    },
+    {
+      "name": "waves",
+      "svgSha256": "943b9279924becf388b635dcc20d88fae64176c7d11e14f227dd054ee878c7c4",
+      "alphaSha256": "811777b5a09b0cd008d986e8c9f5545c246f517e8ea455bd9a6066007022737f"
+    },
+    {
+      "name": "thermometer-sun",
+      "svgSha256": "75bbeacc11adb8e6f7339d6bd640f4a7f46269e97ad6cea6e37ec07b7da341d8",
+      "alphaSha256": "e4da5d77a26d9c20b22afc7dafb5c8896ea412f7f369a66f1b47b50dd15085fd"
+    },
+    {
+      "name": "cloud",
+      "svgSha256": "0f820f901bc7b08eefe9e252c2dc04677c72c769cd9bf94b8f56e7a9e003ec5a",
+      "alphaSha256": "6a6f6df2ea888bb654275f47d2ea63255cf3845e489b19e04b6cceebeeace41e"
+    },
+    {
+      "name": "cloud-sun",
+      "svgSha256": "f1f922b74c67820017201b8673668e02a0c85993a12200131e1b0c736e0fc420",
+      "alphaSha256": "4918cf7cd5c309e29e25f8f77fec089365e3e73ae09de98a0a94e9b568ef2f7e"
+    },
+    {
+      "name": "cloud-moon",
+      "svgSha256": "1ecd202ad9c3431f32e31c8727a6a3fd195a3d1b15ea7b8d5507446dc4b44b23",
+      "alphaSha256": "687ec75364bad9b8c8357f5936c0f2eba0b9417cbf0fc3ae495189e68cf507e6"
+    },
+    {
+      "name": "cloud-rain",
+      "svgSha256": "b8d1a982d06c5abe3daa4873cb13fa265db159766972682a95803bd3f9635caf",
+      "alphaSha256": "2bd9bf4a86260ed034182353b77d76802654fabfa35d804cd3adb8b158a538e3"
+    },
+    {
+      "name": "cloud-snow",
+      "svgSha256": "4783a34d6e1584d965800d490ba2a00c44327c1b90b352c6ea34780eab461adf",
+      "alphaSha256": "40c808330752c9bf0a219e23281dc41e406134e146de9f6012f9ab5e5ac2bbd2"
+    },
+    {
+      "name": "cloud-fog",
+      "svgSha256": "17ba689a7af7ff24cef0d80e5f445005566e274f7fa57c10a32a752c5ed11b56",
+      "alphaSha256": "df6a9ca1f7de1561078c8df4d17701c509051ceeaa2e4e7a63d9f56bf7578296"
+    },
+    {
+      "name": "cloud-lightning",
+      "svgSha256": "c2fd537145d1770de99c4fd0d2cfacba585f109feaad4cd453bbe10758a0f598",
+      "alphaSha256": "84dbaa5cd99093d082d9d87fb2b91561be2516b42f8e8d35a58212c3e158a932"
+    },
+    {
+      "name": "cloud-rain-wind",
+      "svgSha256": "da66d7192bd9c6799b513c6597815f736c9bb57736761a0519ab70cd73a5c4e1",
+      "alphaSha256": "aef00238a1c60dd7846f9aac82bc57c6863d4c44a41f957cee34f9569d40f90e"
+    },
+    {
+      "name": "sunrise",
+      "svgSha256": "7b482748324be0958291433115c07b1d17c1cd602d05687edf7d738bbe16708b",
+      "alphaSha256": "d7ae934ae01f64bbef8cbdd7d7f04e488ee59bd7fa5701d709ece8f6e4d8166d"
+    },
+    {
+      "name": "sunset",
+      "svgSha256": "2a99b0081acf36546d07e5f23f32ddc0b22c576f75eb336859d54ee070f8be7b",
+      "alphaSha256": "ded5a8dacad0e6d66ee555721e92837d4c99dfa3a96e5d4e2ed52e243dda18a9"
+    },
+    {
+      "name": "gauge",
+      "svgSha256": "04a2ca2076fb97d7bbab27eac400c81e2cf82045bcc111ec9291e3f2744a72cd",
+      "alphaSha256": "72ad287ff44d02fb4acc3e021456bb2bd4e3c357ccd0e498d9f70c2f870fa0bc"
+    },
+    {
+      "name": "eye",
+      "svgSha256": "00a5231165de8a975d92d83c75c764df730b64a17029453ca24175ac52c59ace",
+      "alphaSha256": "874b009d021592dc6df80030edbe2bac51106080e4ee0edbb69609ef2f9dc874"
+    },
+    {
+      "name": "search",
+      "svgSha256": "32b3d3f7af01c9350a6b6648e0996f04090bc1b1be7c32b9f19640cf18a9e957",
+      "alphaSha256": "b01d23b4c99cd9154c8b1f3ad86712866e5cf116a7d64a0937ede370b165f1c1"
+    },
+    {
+      "name": "check",
+      "svgSha256": "20fa9a219a369a7b8933ea5147ffce1a0478b2d09aa0420e23240246aee42cc6",
+      "alphaSha256": "46de7b1f1b5a2b31455b133df5c9f3ffe79bc4d548773081ac61c24308547868"
+    },
+    {
+      "name": "delete",
+      "svgSha256": "2e8f207c3e6d038df59671fcfc65fd29ea75f769ad8fee551564ed7afac99a94",
+      "alphaSha256": "89575485ea7d383c56d374f4631442ac2600c6a53812485caaf94917e2835941"
+    },
+    {
+      "name": "locate-fixed",
+      "svgSha256": "d9946ccdc31d778af70fb22ab4c832a492279a721e5d79f29633b21b991d7436",
+      "alphaSha256": "b5a4bdc98d8576a72311a6d6815e78cac29386e255cbdabf8fa56fb0904a3a60"
+    },
+    {
+      "name": "umbrella",
+      "svgSha256": "3f0315a102ee5f2922dd7debb865eabe8caffe4b8cfe07c232c1758340ab35c8",
+      "alphaSha256": "7354322daec357faab30745a6abd26424a527bd5250f9e5cb3969975bce4493a"
+    },
+    {
+      "name": "navigation-2",
+      "svgSha256": "2bdb9f43063562f75d4a09f2b60822c27f74f16d93ceefc0e0ac3b9dc56e559b",
+      "alphaSha256": "b1881bc54b842fe0c230c7b2bd222e5b6b9fa305bc67b54340baa63e16990988"
+    },
+    {
+      "name": "pause",
+      "svgSha256": "92a8d8af5e7871a1ff31648bfb04a70bf54bc5fb99951b35d75404cf3f356b39",
+      "alphaSha256": "9526c0e3330b94e4ebdb3715cc1afc50034437f7eefa95aa30b67b943be5ef0f"
+    },
+    {
+      "name": "list",
+      "svgSha256": "5ef7c6db7fc871f6dcf612189286bec7c8bcd46d9047e907413079066832e182",
+      "alphaSha256": "5ae2f590f9adfd42eae7e094037631120b314fc2342eb60c9e1dc83368720e78"
+    },
+    {
+      "name": "layout-grid",
+      "svgSha256": "7e8860e2975d8cf2ace55873c48fe5dd09a251be0c5bd39a576425c9351982db",
+      "alphaSha256": "d1bbd19692e5ef881833a6d97efc86eb67c3ba517018f4d567853f984fed711d"
+    },
+    {
+      "name": "maximize",
+      "svgSha256": "52a347de3c7f1e14b9c0a0f5d950b97a6966d1eee5a9f26aee8b7d670c6b79ba",
+      "alphaSha256": "90c65fea1c8a4263552c8da548df34ad033a9e5797f95c1316020feff444f9ed"
+    },
+    {
+      "name": "minimize",
+      "svgSha256": "f00be93756002fb53723c5d65ac4b88bd9f070576a469e5b090af44350be7489",
+      "alphaSha256": "4341655ed908e910008fb3d7cb1f30a02992bf578d97d237e18de20bdf48e76c"
+    },
+    {
+      "name": "volume-x",
+      "svgSha256": "1ca5c7d253be9300543f0fb7aa42b80f844377e3114f40a561eecd1cf5c20cf7",
+      "alphaSha256": "b8f68594ab7b5095c37d114bac4d4921c6d600aa76058194237517181a7a1e17"
+    },
+    {
+      "name": "gamepad-2",
+      "svgSha256": "1f0c74c9a374a39b0cd811bb4909adbb026e0ad19e8bc2a30468761014c47bf3",
+      "alphaSha256": "4d2ddee5b0aef84feabf0bf367487c6d757c181972120a82b54a4214b4f01beb"
+    },
+    {
+      "name": "library",
+      "svgSha256": "c68516515aeac0e3f1c46595a0612e7078bbb67a03ea9763a720120ba0ccad59",
+      "alphaSha256": "9cf47a6408188418a6baca5fe48650bf4d221e7aeb6782039e44a8c2519d7fa3"
+    },
+    {
+      "name": "play",
+      "svgSha256": "b529e490cd09de9bbcc270d05b7a586195ede6c8a5010b1c48b99282b9d457c0",
+      "alphaSha256": "f0a35e8b3e63e79b88862a50c90aed9dacc75c287bb1dc79a2c2e7f30bab46e3"
+    },
+    {
+      "name": "heart",
+      "svgSha256": "207b55235cfe335b95a40ff95f8f5db62696b4d8f47062de78b6cdac6d18aa80",
+      "alphaSha256": "b270155cfa78d83ae23b102c251c3af51a206bdc7200a366bef694a5cd0d9722"
+    },
+    {
+      "name": "info",
+      "svgSha256": "a6b5c71ae8865a66cd75dbb2cb158087e6c1c7652d12e38cd16b7c34035a9652",
+      "alphaSha256": "2f4029a09560b92e74be9b8fe875dc467762400a7dcd11b186487a7a19f49d8a"
+    },
+    {
+      "name": "history",
+      "svgSha256": "27ea0455762195679f008bdbfd161d4c00f113c7758465d371a778a9d87c29fb",
+      "alphaSha256": "a8434288347ba0adac31fadb4cb772669e3234011468c0bab4d4652366b77c1b"
+    },
+    {
+      "name": "trophy",
+      "svgSha256": "efe195024c27f8d09cae54027bdb9ba6bc68a089630c8812fd4fa23ee9ee7d44",
+      "alphaSha256": "7b04e33cd977df4ac68e12b38e92c78ffbf4982a2bc4b1e7e6e374da528fe32b"
+    },
+    {
+      "name": "shuffle",
+      "svgSha256": "c39861ed570bb5ed2e60cef3d329a95e034b5584e0859fb4685f0972066b2620",
+      "alphaSha256": "050d03831d5d91eac9e85b23d35b0860e8ed8e359be3875907f79db262b70e19"
+    },
+    {
+      "name": "music",
+      "svgSha256": "c15c5f6c00c5649ec3b481bc4359b52a4caa35f6c71120aa29b2f3c7963b74ef",
+      "alphaSha256": "5b561328d51dd9bc2bf0b93bd2884c0cfdf922794bd8f485a19d6288cf619df4"
+    },
+    {
+      "name": "skip-back",
+      "svgSha256": "61179a36c88616d53248dd233e5799f986f8a5820d1a7908896032b6a3a95e7b",
+      "alphaSha256": "b5f5c31040397c31810193b490d95f6010503ab056ddc9726d25d2e046d522b0"
+    },
+    {
+      "name": "skip-forward",
+      "svgSha256": "591d855284ae255cb6207e37d494533b02d0ab18a18469a32a1b89a3b7d17d2b",
+      "alphaSha256": "c77490e0da5c0eb1ea5f1f2d644088a691386e3f83b754e09d428f8ed9c34370"
+    },
+    {
+      "name": "disc-3",
+      "svgSha256": "6ad66a4884b58f83d89962751c597843a79cddb2c582c96f938a57fbec4a1f5d",
+      "alphaSha256": "3f6e354523da91b1f94c8f3e74a0cfb793199da1315be249d55f0f5909926ebe"
+    },
+    {
+      "name": "repeat",
+      "svgSha256": "a1d7710e577ebda4d2f27d913ec87c510590ecaeea766cc5a11ff064f03d6d48",
+      "alphaSha256": "a29825a36edf8b443be99eff52d2da23f5c951a7acf8c97f6bc24a93f31b2f40"
+    },
+    {
+      "name": "repeat-1",
+      "svgSha256": "f99c20133be6538dd1d67b8ac1efb9859cb7ca777ce88643e05968aace95ef57",
+      "alphaSha256": "4a434eef313076d184c451864f047ae2a79bbccfe76ed7f54cfe3455ef9b5f53"
+    },
+    {
+      "name": "gpu",
+      "source": "DSC",
+      "svgSha256": "5c1aa8c27797b7f01c3d5c7da8fa2f5f3aa9156534455e837042a0874e649642",
+      "alphaSha256": "0b45a65c7aa28b58021d0437c1fea56f0edd07e61797d10597b508d875f96f7a"
+    }
+  ]
+}

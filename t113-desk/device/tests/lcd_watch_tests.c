@@ -1,0 +1,74 @@
+#include "lcd_watch.h"
+#include <stdlib.h>
+#define CHECK(x) do { if(!(x)){fprintf(stderr,"lcd-watch:%d: %s\n",__LINE__,#x);return 1;} }while(0)
+static LcdAction sample(LcdWatch *w, LcdSample *s, uint64_t *t, int bad, int eligible, int idle){
+    unsigned total,errors;
+    s->irq+=60; s->err+=(unsigned)bad;*t+=1000;
+    return lcd_watch_tick(w,*s,*t,1,eligible,idle,&total,&errors);
+}
+static LcdAction tick(LcdWatch *w,LcdSample *s,uint64_t *t,int bad,int eligible){
+    return sample(w,s,t,bad,eligible,1);
+}
+int main(void){
+    LcdWatch w={0}; LcdSample s={0},end={0};uint64_t t=0;
+    const char *display="mgr0: err[104226]\n lcd output backlight(  0) fps:58.8 2048x1536\n\terr:49572\tskip:3257\tirq:897997\tvsync:130898\tvsync_skip:0\n";
+    CHECK(lcd_read_sample(strstr(display,"lcd output"),&s));
+    CHECK(s.err==49572 && s.irq==897997);
+    CHECK(!lcd_read_sample("lcd output\n BUF enable\n err:42 skip:20 irq:89",&end));
+    CHECK(!lcd_stuck((LcdSample){916822,67244},(LcdSample){916900,67244}));
+    CHECK(lcd_stuck((LcdSample){915416,66991},(LcdSample){915482,67057}));
+    CHECK(!lcd_stuck((LcdSample){915416,66991},(LcdSample){915482,67056}));
+    for(int i=0;i<40;i++)CHECK(!tick(&w,&s,&t,59,1));
+    CHECK(w.bad==2);
+    for(int i=0;i<10;i++)CHECK(!tick(&w,&s,&t,60,0));
+    for(int i=0;i<5;i++)CHECK(!tick(&w,&s,&t,60,1));
+    t+=6000;CHECK(!tick(&w,&s,&t,60,1));
+    for(int i=0;i<5;i++)CHECK(!tick(&w,&s,&t,60,1));
+    CHECK(tick(&w,&s,&t,60,1));
+    for(int i=0;i<601;i++)CHECK(!tick(&w,&s,&t,60,1));
+    CHECK(w.attempts==1);
+    for(int i=0;i<30;i++)CHECK(!tick(&w,&s,&t,0,1));
+    for(int i=0;i<5;i++)CHECK(!tick(&w,&s,&t,60,1));
+    CHECK(tick(&w,&s,&t,60,1));
+    for(int i=0;i<40;i++)CHECK(!tick(&w,&s,&t,0,1));
+    for(int i=0;i<20;i++)CHECK(!tick(&w,&s,&t,60,1));
+    CHECK(w.attempts==2);
+    s.irq=0;s.err=0;CHECK(!tick(&w,&s,&t,60,1));
+    CHECK(!w.stuck&&!w.bad);
+    /* Actual one-second deltas: clock -> weather -> grid -> clock.
+     * Despite healthy pages, returning to a ticking clock exposed the fault. */
+    const unsigned char observed[]={
+        1,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,3,4,1,1,1,
+        1,1,1,1,1,2,1,1,1,1,2,1,1,1,1,9,0,0,0,0,0,0
+    };
+    w=(LcdWatch){0};CHECK(!tick(&w,&s,&t,0,1));
+    for(unsigned i=0;i<sizeof(observed);i++){
+        LcdAction action=tick(&w,&s,&t,observed[i],1);
+        if(action)CHECK(action==LCD_INTERMITTENT && i>=40 && i<60 && observed[i]);
+    }
+    CHECK(w.attempts==1);
+    /* No periodic re-blanking on an unresolved fault, even after cooldown. */
+    for(int i=0;i<800;i++)CHECK(!tick(&w,&s,&t,i%60<25?1:0,1));
+    LcdWatch degraded=w;
+    LcdSample still=s;
+    uint64_t later=t;
+    for(int i=0;i<5;i++)CHECK(!tick(&degraded,&still,&later,60,1));
+    CHECK(tick(&degraded,&still,&later,60,1)==LCD_STALLED);
+    for(int i=0;i<310;i++)CHECK(!tick(&w,&s,&t,0,1));
+    for(int i=0;i<65;i++)CHECK(!sample(&w,&s,&t,1,1,0));
+    CHECK(w.intermittent && tick(&w,&s,&t,1,1)==LCD_INTERMITTENT);
+    w=(LcdWatch){0};
+    /* A burst on page boundaries or during a handoff should never park a screen. */
+    for(int i=0;i<180;i++)CHECK(!tick(&w,&s,&t,i%20==0?35:0,1));
+    for(int i=0;i<90;i++)CHECK(!tick(&w,&s,&t,4,0));
+    for(int i=0;i<25;i++)CHECK(!tick(&w,&s,&t,4,1));
+    t+=5000;
+    for(int i=0;i<25;i++)CHECK(!tick(&w,&s,&t,4,1));
+    s=(LcdSample){0};
+    for(int i=0;i<25;i++)CHECK(!tick(&w,&s,&t,4,1));
+    for(int i=0;i<60;i++)CHECK(!tick(&w,&s,&t,0,1));
+    CHECK(!w.intermittent && !w.affected && !w.attempts);
+    puts("LCD: stalled + intermittent replay, isolated bursts, navigation, owner switch, cooldown, gap and reset passed");
+    return 0;
+}

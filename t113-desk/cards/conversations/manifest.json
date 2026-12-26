@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "conversations",
+  "name": "对话动态",
+  "version": "1.0.0",
+  "description": "显示授权同步的会话标题和摘要；默认不传对话正文。",
+  "author": "DSC",
+  "category": "ai",
+  "icon": "MessagesSquare",
+  "accent": "#8AB8FA",
+  "entry": "card.lua",
+  "refreshMs": 5000,
+  "permissions": [
+    "conversations.summary",
+    "storage.state"
+  ],
+  "settings": []
+}

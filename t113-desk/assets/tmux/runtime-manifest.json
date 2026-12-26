@@ -1,0 +1,72 @@
+[
+  {
+    "path": "licenses/libevent-2.1.11-stable-LICENSE.txt",
+    "size": 4528,
+    "sha256": "ff02effc9b331edcdac387d198691bfa3e575e7d244ad10cb826aa51ef085670"
+  },
+  {
+    "path": "licenses/ncurses-6.1-COPYING.txt",
+    "size": 1408,
+    "sha256": "86106f0da1cf5ccfa0f0651665dd1b4515e8edad1c7972780155770548b317d9"
+  },
+  {
+    "path": "licenses/tmux-2.9a-COPYING.txt",
+    "size": 1113,
+    "sha256": "ce75f1345a76c93bd0f413d1b93ff1baa0669f34a7242779a00c1b862b4f813a"
+  },
+  {
+    "path": "licenses/tmux-source-notices.txt",
+    "size": 16302,
+    "sha256": "2d00ff217ccf12eeeae90bac854b24707a005a50e8caed5eb53884d19be8c608"
+  },
+  {
+    "path": "packages-manifest.json",
+    "size": 2549,
+    "sha256": "b45c1d52bd59f5147fb41124a66cbe225a2d39bc9cb3568bb8e1c305a610cbf9"
+  },
+  {
+    "path": "run-tmux",
+    "size": 315,
+    "sha256": "91d121268164af31db585f84d8bb536730dccc694c984eb9cda22294d0a01874"
+  },
+  {
+    "path": "SOURCES.md",
+    "size": 2677,
+    "sha256": "e26888e70da387ee8ae8157b4c0d003ab16b2c3b70cff802f15c884e793c594c"
+  },
+  {
+    "path": "usr/bin/tmux",
+    "size": 406355,
+    "sha256": "7510ca1ff6415f0e6de2abc7b114d085f71f1c33ff172a88f8eea75c41fee69d"
+  },
+  {
+    "path": "usr/lib/libevent-2.1.so.7",
+    "size": 196819,
+    "sha256": "45fdf94052fe2af70c6260b45baa375fa2734fcc531861fea6c9a48646d23bdb"
+  },
+  {
+    "path": "usr/lib/libncursesw.so.6",
+    "size": 246269,
+    "sha256": "cea4e1474cd22784e3175ddb71735e0b0fe02aa3dcf36f893011f94c201526a7"
+  },
+  {
+    "path": "usr/share/terminfo/s/screen",
+    "size": 1653,
+    "sha256": "60df1fc3f6346efdd64e6971b36e98bc35e2a175c0d4420e7fd22c5d0853c112"
+  },
+  {
+    "path": "usr/share/terminfo/v/vt100",
+    "size": 1190,
+    "sha256": "44fe1bfcc36f3a7669a387b623a44c360f9e150868f9924920182b44bcbbdba6"
+  },
+  {
+    "path": "usr/share/terminfo/x/xterm",
+    "size": 3617,
+    "sha256": "1e56cd2b185047fd1fda6eacf067d1d85191463f1da4b1bf2128e17fe609815f"
+  },
+  {
+    "path": "usr/share/terminfo/x/xterm-256color",
+    "size": 3681,
+    "sha256": "eb3c19f7d9c3dc92db15c1dd4b22d5d4b7d6d881c7cae0725fdb144a26db4668"
+  }
+]
