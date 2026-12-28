@@ -17,6 +17,8 @@ def board(s):
 def panel(s):return board('mnt/UDISK/side-screen/'+s)
 newtar=here/'built.tar';sq=here/'rootfs.fex';stamp=1797379200
 os.environ['SOURCE_DATE_EPOCH']=str(stamp)
+from assembly import Assembly, BATTERY_PATH, BATTERY_TAG
+assembly=Assembly.from_environment(os.environ)
 new={}
 def add(name,b,mode=0o644):
     assert isinstance(b,bytes) and name not in new and not re.search('[^a-zA-Z0-9._+/-]',name) and not name.startswith('/') and '..' not in name
@@ -59,6 +61,7 @@ def populate():
     for n in ['factory','panel']:seed(n)
     for n in ['prepare.sh','start.sh','supervisor.sh']: add('etc/dsc-storage/'+n,(deploy/n).read_bytes(),0o755)
     add('etc/dsc-storage/runtime.env',b'DSC_RUNTIME_RESOURCES=/opt/dsc\n',0o600)
+    if assembly.battery:add(BATTERY_PATH,BATTERY_TAG,0o600)
     add('etc/dsc-storage/apps-v1',b'factory-udisk-v1\n',0o600)
     add('etc/init.d/rc.modules',(deploy/'rc.modules').read_bytes(),0o755)
     add('etc/init.d/t113-side-screen',board('etc/init.d/t113-side-screen'),0o755)
@@ -87,6 +90,7 @@ def build():
                 m=tarfile.TarInfo(n);m.type=tarfile.DIRTYPE;m.mode=0o755;m.mtime=stamp;out.addfile(m);known.add(n)
             assert name not in known;known.add(name)
             m=tarfile.TarInfo(name);m.size=len(b);m.mode=mode;m.mtime=stamp;out.addfile(m,io.BytesIO(b))
+    with tarfile.open(newtar) as staged:assembly.check_root(staged)
     with newtar.open('rb') as f:subprocess.run([bins/'tar2sqfs.exe','-q','-s','-c','gzip','-j','4','-b','262144','-B','4096','-e','-f',sq],cwd=here,stdin=f,check=True)
     data=sq.read_bytes();assert data[:4]==b'hsqs'
     data+=b'\0'*(-len(data)%131072);assert len(data)<=124928*512

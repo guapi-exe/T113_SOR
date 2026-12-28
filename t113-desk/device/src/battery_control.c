@@ -1,0 +1,307 @@
+#include "battery_control.h"
+#include <string.h>
+
+/* SGM41542S, July 2025, register tables 00, 01, 02, 08-0B and 11-19.
+ * No write interface is exposed through HTTP. Never write VREG, ILIM,
+ * JEITA, the charge enable bit, timer configuration or DP/DM controls. */
+enum { INPUT=0x00, CTRL=0x01, ICHG=0x02, VREG=0x04, TIMER=0x05,
+       ILIM=0x06, BATFET=0x07, STATUS=0x08, FAULT=0x09, DPM=0x0a, PART=0x0b,
+       JEITA=0x0d, ADC=0x11, DETECT=0x12, VBAT=0x13, TS=0x15, VBUS=0x16,
+       IBAT=0x17, IBUS=0x18, DISABLE=0x19 };
+
+static int min_i(int a,int b) { return a < b ? a : b; }
+static int number(cJSON *root,const char *name,int low,int high)
+{
+    cJSON *v=cJSON_GetObjectItemCaseSensitive(root,name);
+    if (!cJSON_IsNumber(v) || v->valuedouble!=v->valueint ||
+        v->valueint<low || v->valueint>high) return 0;
+    return v->valueint;
+}
+
+BatLimits bat_parse_limits(const char *text)
+{
+    BatLimits out={0};
+    if (!text) return out;
+    cJSON *root=cJSON_ParseWithOpts(text,NULL,1);
+    if (cJSON_IsObject(root) && cJSON_GetArraySize(root)==6 &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"qualified1S4200")) &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"cellNtc10kB3950")) &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"fixed5vSupply"))) {
+        int pack=number(root,"packContinuousChargeMa",1650,10000);
+        int source=number(root,"supplyMa",1000,3000);
+        int peak=number(root,"systemPeakMa",1,3000);
+        if (pack && source && peak && source>peak) {
+            out.pack_ma=pack; out.source_ma=source; out.peak_ma=peak;
+        }
+    }
+    cJSON_Delete(root);
+    return out;
+}
+
+static int rd(BatBus *b,unsigned r,uint8_t *out) { return b->read(b->ctx,r,out); }
+static int identified(BatBus *b)
+{
+    uint8_t a,z;
+    return rd(b,PART,&a) && (a&0xfc)==0x54 && rd(b,PART,&z) && a==z;
+}
+
+/* Only touch the requested bits. A reduced limit from another owner must
+ * never be raised by a stale read/modify/write or by the fallback path. */
+static int limit(BatBus *b,unsigned r,uint8_t expected,int code)
+{
+    uint8_t before,check,mask=(r==INPUT?0x3f:0x7f);
+    if (!rd(b,r,&before) || before!=expected) return 0;
+    uint8_t value=(uint8_t)((before&~mask)|code);
+    if (value==before) return 1;
+    return b->write(b->ctx,r,value) && rd(b,r,&check) && check==value;
+}
+
+static int lower(BatBus *b,uint8_t *value)
+{
+    uint8_t current;
+    if (!rd(b,INPUT,&current)) return 0;
+    if ((current&63)>4) {
+        if (!limit(b,INPUT,current,4)) return 0;
+        current=(uint8_t)((current&0xc0)|4);
+    }
+    *value=current;
+    return 1;
+}
+
+int bat_release(BatControl *c,BatBus *b)
+{
+    uint8_t input;
+    if (c->owns_input && (!identified(b) || !lower(b,&input))) return 0;
+    *c=(BatControl){0};
+    return 1;
+}
+
+static int acquire(BatBus *b,BatSample *s)
+{
+    uint8_t *r=s->reg, end, ctl;
+    const uint8_t regs[]={STATUS,INPUT,CTRL,ICHG,VREG,TIMER,ILIM,BATFET,JEITA,DETECT,ADC,DISABLE};
+    for (unsigned i=0;i<sizeof(regs);i++)
+        if (!rd(b,regs[i],&r[regs[i]])) return 0;
+    if (r[DISABLE]!=0 || r[ADC]!=0x80 || !b->write(b->ctx,ADC,0xa0)) return 0;
+    for (int n=0;n<15;n++) {
+        b->delay_ms(n?2:10);
+        if (!rd(b,ADC,&ctl)) return 0;
+        if (ctl==0x80) break;
+        if (ctl!=0xa0 || n==14) return 0;
+    }
+    for (unsigned i=VBAT;i<=IBUS;i++) if (!rd(b,i,&r[i])) return 0;
+    if (!rd(b,FAULT,&s->history) || !rd(b,FAULT,&r[FAULT]) ||
+        !rd(b,DPM,&r[DPM]) || !rd(b,STATUS,&end) || end!=r[STATUS] ||
+        !rd(b,PART,&r[PART]) || (r[PART]&0xfc)!=0x54) return 0;
+    unsigned source=end>>5;
+    s->power=(source && source!=4 && source!=7 && (end&4) && (r[DPM]&128));
+    s->phase=(end>>3)&3;
+    if (!r[VBAT] || r[VBAT]>232 || r[TS]>111 ||
+        (s->power && (!r[VBUS] || r[IBUS]>132))) return 0;
+    s->vbat_mv=2304+(1098*r[VBAT]+50)/100;
+    if (s->power) {
+        s->vbus_mv=2600+50*r[VBUS];
+        s->input_ma=(251*r[IBUS]+5)/10;
+        if (s->phase==1 || s->phase==2) s->charge_ma=(251*r[IBAT]+5)/10;
+    }
+    s->fresh=1;
+    return 1;
+}
+
+static void reset_ramp(BatControl *c)
+{
+    c->applied_ma=0; c->stable=0; c->step_ms=0; c->watchdog_ms=0;
+}
+
+static void backoff(BatControl *c,BatBus *b,BatSample *s,const char *reason)
+{
+    reset_ramp(c);
+    s->reason=reason;
+    if (!s->present) return;
+    if (!c->owns_input && s->fresh && (!s->power || s->input_limit<=BAT_BASE_MA)) return;
+    if (!identified(b) || !lower(b,&s->reg[INPUT])) {
+        s->fresh=0; s->reason="input-limit-unconfirmed";
+        c->owns_input=1;
+        return;
+    }
+    c->owns_input=0;
+    s->input_limit=100+100*(s->reg[INPUT]&63);
+}
+
+/* Keep a margin for the rest of the board, including backlight and amplifier.
+ * REG02 is watchdog-resettable whereas REG00 may survive. Limit input even if
+ * a stalled CPU loses the programmed battery-side cap. The second cap assumes
+ * 5.25 V, 100% conversion and 100 mV battery headroom, not optimistic efficiency. */
+static int budget(const BatLimits *l,int mv)
+{
+    if (l->pack_ma<1650 || l->source_ma<1000 || l->source_ma>3000 ||
+        l->peak_ma<=0 || l->peak_ma>=l->source_ma) return 0;
+    int available=l->source_ma-l->peak_ma-200;
+    int battery=min_i(l->pack_ma-100,1800)*(mv-100)/5250;
+    int cap=min_i(min_i(available,battery),BAT_INPUT_MAX_MA);
+    return cap>0?cap/100*100:0;
+}
+
+static int watchdog(BatBus *b)
+{
+    uint8_t ctl;
+    if (!rd(b,CTRL,&ctl) || (ctl&0x30)!=0x10) return 0;
+    return b->write(b->ctx,CTRL,(uint8_t)(ctl|0x40));
+}
+
+void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample *s)
+{
+    uint8_t *r=s->reg;
+    *s=(BatSample){0};
+    int gap=(!c->last_ms || now<=c->last_ms || now-c->last_ms>3500);
+    c->last_ms=now;
+    if (!identified(b)) {
+        reset_ramp(c);
+        s->reason=c->owns_input?"input-limit-unconfirmed":"no-chip";
+        return;
+    }
+    s->present=1;
+    if (!acquire(b,s)) { backoff(c,b,s,"unstable-sample"); return; }
+    s->input_limit=100+100*min_i(32,r[INPUT]&63);
+    s->charge_limit=60*min_i(85,r[ICHG]&127);
+    s->budget_ma=budget(l,s->vbat_mv);
+    if (!s->power) {
+        c->retry_ms=0; c->session_limit=0;
+        backoff(c,b,s,"no-power"); return;
+    }
+    if ((r[FAULT]&0x7f) || (s->history&0x7f) || (r[STATUS]&2) ||
+        (r[DPM]&4) || r[TS]<32 || r[TS]>75 || s->charge_ma>1620) {
+        c->retry_ms=now+30000;
+        backoff(c,b,s,"thermal-or-fault"); return;
+    }
+    /* The dedicated V2 port has no DP/DM. A USB host or any other
+     * unexpected detection result invalidates the fixed-supply premise. */
+    if ((r[STATUS]>>5)!=5 || r[JEITA]!=1 || (r[BATFET]&0xa0) ||
+        (r[CTRL]&0x30)!=0x10 || (r[ILIM]&0x80)==0 || (r[TIMER]&0xb8)!=0x98 ||
+        (r[VREG]&0xfe)!=0x8c || (r[DETECT]&12)!=4 || s->input_limit<BAT_BASE_MA ||
+        s->charge_limit<BAT_TARGET_MA) {
+        backoff(c,b,s,"charger-settings"); return;
+    }
+    if (!l->pack_ma) { backoff(c,b,s,"unverified-pack-or-source"); return; }
+    if (s->phase!=2 || s->vbat_mv<3300 || s->vbat_mv>4240) {
+        backoff(c,b,s,"not-fast-charge"); return;
+    }
+    if (!s->input_ma || !s->charge_ma || s->input_ma>s->input_limit+100) {
+        backoff(c,b,s,"current-mismatch"); return;
+    }
+    if (s->vbus_mv<4850 || s->vbus_mv>5250 || (r[DPM]&64)) {
+        /* A weak source never sees the same failing step twice per session. */
+        c->session_limit=s->input_limit>700?s->input_limit-200:BAT_BASE_MA;
+        c->retry_ms=now+15000;
+        backoff(c,b,s,"supply-voltage"); return;
+    }
+    if (c->session_limit) s->budget_ma=min_i(c->session_limit,s->budget_ma);
+    if (s->budget_ma<=BAT_BASE_MA) { backoff(c,b,s,"power-budget"); return; }
+    if (now<c->retry_ms) { backoff(c,b,s,"cooldown"); return; }
+    if (gap || ((s->history|r[FAULT])&0x80) || s->input_limit>s->budget_ma ||
+        (c->applied_ma && (s->input_limit!=c->applied_ma || s->charge_limit!=BAT_TARGET_MA)) ||
+        (!c->applied_ma && s->input_limit>BAT_BASE_MA)) {
+        backoff(c,b,s,"recheck"); return;
+    }
+    if (c->stable<3) ++c->stable;
+    if (c->stable<3) { s->reason="stabilizing"; return; }
+    if (!c->watchdog_ms || now-c->watchdog_ms>=10000) {
+        if (!watchdog(b)) { backoff(c,b,s,"watchdog-io"); return; }
+        c->watchdog_ms=now;
+    }
+    if (s->charge_limit>BAT_TARGET_MA) {
+        if (!limit(b,ICHG,r[ICHG],BAT_TARGET_MA/60)) {
+            s->fresh=0; backoff(c,b,s,"charge-limit-io"); return;
+        }
+        s->charge_limit=BAT_TARGET_MA;
+    }
+    if (!c->applied_ma) { c->applied_ma=s->input_limit; c->step_ms=now; }
+    if ((r[DPM]&16) || s->vbat_mv>=4150) { s->reason="taper"; return; }
+    if (s->charge_ma>=BAT_TARGET_MA-50 || s->input_limit>=s->budget_ma) {
+        s->reason=s->charge_ma>=BAT_TARGET_MA-50?"at-target":"power-budget"; return;
+    }
+    if (!(r[DPM]&32)) { s->reason="below-limit"; return; }
+    if (now-c->step_ms<2000) { s->reason="ramping"; return; }
+    uint8_t check;
+    if (!identified(b) || !rd(b,STATUS,&check) || check!=r[STATUS] ||
+        !rd(b,ICHG,&check) || (check&127)!=BAT_TARGET_MA/60 ||
+        !rd(b,FAULT,&check) || check || !rd(b,DPM,&check) || (check&0xf4)!=0xa0) {
+        backoff(c,b,s,"recheck"); return;
+    }
+    int next=s->input_limit+100;
+    c->owns_input=1;
+    if (!limit(b,INPUT,r[INPUT],next/100-1)) {
+        backoff(c,b,s,"input-limit-io"); return;
+    }
+    c->applied_ma=s->input_limit=next;
+    c->step_ms=now; s->reason="ramping";
+}
+
+static int is_fresh(const BatSample *s,uint64_t age)
+{
+    return s->fresh && age<=3500;
+}
+
+static int charging(const BatSample *s)
+{
+    return s->power && (s->phase==1 || s->phase==2);
+}
+
+static int charge_mw(const BatSample *s)
+{
+    return (s->vbat_mv*251*s->reg[IBAT]+5000)/10000;
+}
+
+DeskBatteryView bat_view(const BatSample *s,uint64_t age)
+{
+    DeskBatteryView v={0};
+    if (!is_fresh(s,age)) {
+        if (s->reason || s->present) v.state=DESK_BATTERY_UNKNOWN;
+        return v;
+    }
+    v.battery_mv=s->vbat_mv;
+    if (s->reg[FAULT]&0x7f) v.state=DESK_BATTERY_FAULT;
+    else if (!s->power) v.state=DESK_BATTERY_ONLY;
+    else if (charging(s)) {
+        v.state=DESK_BATTERY_CHARGING;
+        v.charge_mw=charge_mw(s);
+    } else v.state=s->phase==3?DESK_BATTERY_FULL:DESK_BATTERY_EXTERNAL;
+    return v;
+}
+
+cJSON *bat_snapshot(const BatSample *s,uint64_t age)
+{
+    cJSON *out=cJSON_CreateObject();
+    if (!out) return NULL;
+    int fresh=is_fresh(s,age);
+    if (s->present || s->reason) {
+        cJSON_AddStringToObject(out,"mode","high-power");
+        cJSON_AddNumberToObject(out,"targetChargeMa",BAT_TARGET_MA);
+    }
+    cJSON_AddBoolToObject(out,"present",s->present);
+    cJSON_AddBoolToObject(out,"fresh",fresh);
+    cJSON_AddStringToObject(out,"reason",s->fresh && !fresh?"stale":(s->reason?s->reason:"not-fitted"));
+    if (!fresh) return out;
+    cJSON_AddNumberToObject(out,"ageMs",(double)age);
+    cJSON_AddBoolToObject(out,"powerConnected",s->power);
+    cJSON_AddBoolToObject(out,"charging",charging(s));
+    cJSON_AddBoolToObject(out,"chargeComplete",s->power && s->phase==3);
+    cJSON_AddNumberToObject(out,"batteryMv",s->vbat_mv);
+    cJSON_AddNumberToObject(out,"tsCode",s->reg[TS]);
+    cJSON_AddNumberToObject(out,"fault",s->reg[FAULT]);
+    cJSON_AddNumberToObject(out,"latchedFault",s->history);
+    cJSON_AddNumberToObject(out,"inputLimitMa",s->input_limit);
+    cJSON_AddNumberToObject(out,"chargeLimitMa",s->charge_limit);
+    cJSON_AddNumberToObject(out,"qualifiedInputBudgetMa",s->budget_ma);
+    if (s->power) {
+        cJSON_AddBoolToObject(out,"inputLimited",s->reg[DPM]&32);
+        cJSON_AddNumberToObject(out,"inputMv",s->vbus_mv);
+        cJSON_AddNumberToObject(out,"inputMa",s->input_ma);
+        cJSON_AddNumberToObject(out,"inputMw",(s->vbus_mv*251*s->reg[IBUS]+5000)/10000);
+        if (s->phase==1 || s->phase==2) {
+            cJSON_AddNumberToObject(out,"chargeMa",s->charge_ma);
+            cJSON_AddNumberToObject(out,"chargeMw",charge_mw(s));
+        }
+    }
+    return out;
+}

@@ -110,12 +110,12 @@ fail:
     return 0;
 }
 
-static int panel_bus_open(int chip, GoodixBus *bus, const char *label)
+static int open_drain_pair(int chip, GoodixBus *bus, const char *label, unsigned scl, unsigned sda)
 {
     struct gpiohandle_request request = {0};
     request.lines = 2;
-    request.lineoffsets[0] = GOODIX_SCL;
-    request.lineoffsets[1] = GOODIX_SDA;
+    request.lineoffsets[0] = scl;
+    request.lineoffsets[1] = sda;
     request.flags = GPIOHANDLE_REQUEST_OUTPUT | GPIOHANDLE_REQUEST_OPEN_DRAIN;
     request.default_values[0] = request.default_values[1] = 1;
     if (strlen(label) >= sizeof(request.consumer_label)) return 0;
@@ -125,6 +125,11 @@ static int panel_bus_open(int chip, GoodixBus *bus, const char *label)
     memset(&bus->output, 0, sizeof(bus->output));
     bus->output.values[0] = bus->output.values[1] = 1;
     return 1;
+}
+
+static inline int panel_bus_open(int chip, GoodixBus *bus, const char *label)
+{
+    return open_drain_pair(chip, bus, label, GOODIX_SCL, GOODIX_SDA);
 }
 
 static void bus_close(GoodixBus *bus)

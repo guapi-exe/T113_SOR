@@ -11,6 +11,7 @@ def index(tree):
 
 def check():
     data=image.read_bytes();rec=verify_parts(data);base=verify_parts(src.read_bytes())
+    assembly.check_nand(dict(rec))
     for key,b in rec:assert (ub/'files'/key).read_bytes()==b,key
     for ix,part in enumerate(('boot-resource','env','env-redund','boot','rootfs')):
         assert (ub/'partitions'/(part+'.img')).read_bytes()==rec[26+ix*2][1]
@@ -69,6 +70,7 @@ def check():
         verify(here,config)
         assert readback.extractfile('opt/dsc/factory/bin/dsc-update-helper').read()==(here/'arm/dsc-update-helper').read_bytes()
         assert readback.extractfile('etc/dsc-storage/factory-version').read().decode().strip()==version
+        assembly.check_root(readback)
         seeds=readback.extractfile('opt/dsc/factory.files').read().decode().splitlines()
         for card_id in ('pc-monitor','weather','pocket','music','calendar'):
             for part in ('manifest.json','card.lua'):

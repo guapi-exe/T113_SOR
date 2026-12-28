@@ -2,6 +2,7 @@
 #include "desk_music.h"
 #include "pocket_internal.h"
 #include "desk_clock.h"
+#include "desk_battery.h"
 #include "time_zones.h"
 #include "screen_terminal.h"
 #include "home_layout.h"
@@ -473,7 +474,24 @@ cJSON *desk_home_scene(Desk *d){
             snprintf(date,sizeof(date),"%d 年 %d 月 %d 日  ·  星期%s",local.tm_year+1900,local.tm_mon+1,local.tm_mday,week[local.tm_wday]);
             snprintf(time_text,sizeof(time_text),"%02d:%02d",local.tm_hour,local.tm_min);
         }
-        label(&c,"home-header-date",(Box){112,32,430,34},date,18,c.palette->muted,"left");
+        DeskBatteryView battery=desk_battery_view();
+        int fitted=battery.state!=DESK_BATTERY_NONE;
+        label(&c,"home-header-date",(Box){112,32,fitted?247:430,34},date,18,c.palette->muted,"left");
+        if(fitted){
+            char metric[64]="电池  --";
+            const char *color=c.palette->muted;
+            if(battery.state==DESK_BATTERY_CHARGING){
+                snprintf(metric,sizeof metric,"充电 %.2f W  %.2f V",battery.charge_mw/1000.,battery.battery_mv/1000.);
+                color=c.palette->ink;
+            }else if(battery.state!=DESK_BATTERY_UNKNOWN){
+                const char *state=battery.state==DESK_BATTERY_FULL?"已充满":
+                    battery.state==DESK_BATTERY_EXTERNAL?"已接电":
+                    battery.state==DESK_BATTERY_FAULT?"电池异常":"电池";
+                snprintf(metric,sizeof metric,"%s  %.2f V",state,battery.battery_mv/1000.);
+                if(battery.state==DESK_BATTERY_FAULT)color=c.palette->offline;
+            }
+            label(&c,"home-header-battery",(Box){363,32,191,34},metric,17,color,"center");
+        }
         label(&c,"home-header-time",(Box){752,22,172,48},time_text,27,c.palette->ink,"right");
     }
     int grid=grid_mode(d)&&count>0;

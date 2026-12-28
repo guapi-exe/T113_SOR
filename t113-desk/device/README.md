@@ -29,6 +29,8 @@ The C process owns the card lifecycle, local clock, explicit JSON state, LVGL sc
 
 配对后的 `GET /v1/orientation` 返回当前 `degrees` 和设置。通过 `PUT /v1/orientation` 发送 `{"automatic":true,"landscapeOnly":true}` 启用仅上下翻转，发送 `{"automatic":true,"landscapeOnly":false}` 恢复四向自动，或用 `{"automatic":false,"locked":0}` 锁定角度。更新单个选项会保留其他偏好和校准。
 
+V2 电池版默认使用高功率策略，电池侧目标 1500 mA。配对后可用 `GET /v1/battery` 查看实测电流、功率和限流原因。启用条件见[电池与充电](BATTERY.md)。
+
 卡片切换使用横向滑动，滑动不足一页时会回弹。实体滚轮由独立线程采样。连续正反转时，应用按顺序处理输入，正在显示的过渡结束后直接接到最新选中的页面。底栏面板、选中项、卡片详情、屏保和唤醒都有独立过渡。亮度滑块跟随手指，进入视频模式后由副屏接收端接管显示。
 
 在 T113 启用 `--g2d` 后，显示引擎负责移动和淡出画面，LVGL 可以同时绘制下一页。2K 横屏最多在内存中保留五个最近页面的原生 RGB565 无损快照，单页压缩上限 256 KiB。连续转动或从详情返回时会先显示快照，动画结束后更新时钟、声波等实时内容。首页快照最多保留两分钟用于过渡，详情最多二十秒。更换主题、卡片、排序或同步新数据会使相关快照失效。

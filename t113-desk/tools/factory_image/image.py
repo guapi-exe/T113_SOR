@@ -1,7 +1,7 @@
 from buildfs import *
 import zlib
 factory=release/'factory'
-name=f'DSC-T113S3-{version}-SPI-NAND-128MiB'
+name=assembly.basename(version)
 image=here/(name+'.img')
 manifest=here/(name+'.manifest.json')
 crc=zlib.crc32
@@ -116,6 +116,7 @@ def make():
     parts.update({'V'+k:checksum(v) for k,v in parts.items()})
     data=assemble(im,parts);image.write_bytes(data)
     rd=image.read_bytes();assert rd==data;check=verify_parts(rd)
+    assembly.check_nand(dict(check))
     for (key,b),(k,v) in zip(rec,check):assert k==key and v==parts.get(key,b)
     assert rec[:28]==check[:28]
     verify_boot(dict(check)['boot.fex'])

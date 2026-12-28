@@ -1,5 +1,6 @@
 #include "desk.h"
 #include "desk_clock.h"
+#include "desk_battery.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,5 +129,8 @@ display_ready:
 #ifdef SIGPIPE
     signal(SIGPIPE,SIG_IGN);
 #endif
-    ok=desk_http_run(&d,&stopping,error);if(!ok)fprintf(stderr,"%s\n",error);desk_close(&d);return ok?0:1;
+    if(framebuffer && gpio)desk_battery_start();
+    ok=desk_http_run(&d,&stopping,error);
+    desk_battery_stop();
+    if(!ok)fprintf(stderr,"%s\n",error);desk_close(&d);return ok?0:1;
 }

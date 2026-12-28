@@ -5,6 +5,7 @@
 #include "screen_terminal.h"
 #include "update_sha256.h"
 #include "desk_clock.h"
+#include "desk_battery.h"
 #include "desk_printers.h"
 #include "management.h"
 #include <ctype.h>
@@ -440,6 +441,7 @@ static void route(Desk *d,Client *c){
         else if(!strcmp(c->path,"/v1/companion/memory"))result=desk_companion_memory(d);
         else if(!strcmp(c->path,"/v1/audio"))result=desk_audio_status(d);
         else if(!strcmp(c->path,"/v1/orientation"))result=desk_orientation_status(d);
+        else if(!strcmp(c->path,"/v1/battery"))result=desk_battery_status();
         else if(!strcmp(c->path,"/v1/display"))result=desk_display_status(d);
         else if(!strcmp(c->path,"/v1/home-frame")){
             if(c->origin||d->focused||d->settings_ui||d->screen_terminal||d->printer_editor||d->clock_notice_visible||d->display.state!=DESK_DISPLAY_ACTIVE||!dj_get(d->frame,"deckStart")||strcmp(dj_str(d->settings,"mode","cards"),"cards")){
