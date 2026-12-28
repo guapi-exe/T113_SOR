@@ -29,6 +29,42 @@ def seed(which):
     add(base[:-1]+'.files',''.join(rows).encode(),0o600)
     print(which,len(rows),sum(len(b) for n,(b,m) in new.items() if n.startswith(base)))
 
+# The authenticated 0.9.1 baseline predates the current native card APIs.
+# Do not mix scripts from that archive with the firmware built from this tree.
+FACTORY_CARDS = ('clock', 'calendar', 'github', 'servers', 'smart-home', 'smart-slot',
+                 'ai-usage', 'system', 'pc-monitor', 'music', 'weather', 'notes', 'printers')
+
+
+def factory_card_paths():
+    for card_id in FACTORY_CARDS:
+        for part in ('manifest.json', 'card.lua'):
+            yield f'cards/{card_id}/{part}'
+        if card_id == 'music':
+            for i in range(1, 4):
+                yield f'cards/music/radio-{i}.jpg'
+
+
+def add_factory_cards(project):
+    project = project.resolve(strict=True)
+    for rel in factory_card_paths():
+        path = project / rel
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f'Invalid factory card path: {rel}')
+        data = path.read_bytes()
+        if not data:
+            raise ValueError(f'Empty factory card file: {rel}')
+        if path.name == 'card.lua' and len(data) > 128 * 1024:  # DESK_MAX_SOURCE
+            raise ValueError(f'Card script exceeds firmware limit: {rel}')
+        if path.name == 'manifest.json':
+            card = json.loads(data)
+            if (card.get('id') != path.parent.name or card.get('entry') != 'card.lua'
+                    or not card.get('version') or not {'preview', 'detail'} <= set(card.get('surfaces', []))):
+                raise ValueError(f'Invalid factory card manifest: {rel}')
+        elif path.suffix == '.jpg' and not (data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')):
+            raise ValueError(f'Invalid radio cover: {rel}')
+        add('opt/dsc/factory/' + rel, data)
+
+
 def populate():
     verify(here,config)
     archive=Path(str(full)+'.tar.gz');manifest=json.loads(Path(str(full)+'.manifest.json').read_bytes());files={a['path']:a for a in manifest['files']}
@@ -39,18 +75,16 @@ def populate():
             assert m.isfile() and m.name.startswith('t113-desk/')
             rel=m.name[len('t113-desk/'):];f=files.pop(rel);b=t.extractfile(m).read()
             assert len(b)==f['bytes'] and sha(b)==f['sha256']
+            if rel.startswith('cards/'):continue  # Verify first, then replace the full set below.
             if rel in ('bin/t113-desk','bin/dsc-update-helper','bin/side-screen'):b=(here/'arm'/Path(rel).name).read_bytes()
-            writable=rel.startswith(('deploy/','cards/','bin/')) and rel!='bin/side-screen'
+            writable=rel.startswith(('deploy/','bin/')) and rel!='bin/side-screen'
             mode=0o755 if rel.startswith(('deploy/','bin/')) or rel.endswith(('/run-tmux','/usr/bin/tmux')) or m.mode&0o111 else 0o644
             add('opt/dsc/'+('factory/' if writable else '')+rel,b,mode)
     assert not files
-    # These native cards postdate the verified base. Include each pair in the
-    # factory manifest for first boot and repair.
-    for card_id in ('pc-monitor','weather','pocket','music','calendar'):
-        card=root/'t113-desk/cards'/card_id
-        assert json.loads((card/'manifest.json').read_bytes())['id']==card_id
-        for part in ('manifest.json','card.lua'):
-            add(f'opt/dsc/factory/cards/{card_id}/{part}',(card/part).read_bytes())
+    add('opt/dsc/bin/dsc-ssh',(here/'arm/dsc-ssh').read_bytes(),0o755)
+    add('opt/dsc/licenses/dsc-ssh.LICENSE',(here/'arm/dsc-ssh.LICENSE').read_bytes())
+    add_factory_cards(root/'t113-desk')
+    assert new['opt/dsc/bin/side-screen'][0]==(here/'arm/side-screen').read_bytes()
     assert new['opt/dsc/factory/bin/t113-desk'][0]==(here/'arm/t113-desk').read_bytes()
     assert new['opt/dsc/factory/bin/dsc-update-helper'][0]==(here/'arm/dsc-update-helper').read_bytes()
     for n in ('audio.sh','service.sh','performance.sh','dsc-splash','lvgl-bridge','side-screen','start-panel.sh'):

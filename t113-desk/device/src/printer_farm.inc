@@ -134,7 +134,7 @@ static void farm_update(Desk *d,Printers *p,DeskCard *card){
             const char *mode=dj_str(dj_get(prefs,"alerts"),key,"sound");
             if(notice&&(strcmp(mode,"off")||!strcmp(notice,"热床已冷却，可取件"))){
                 char body[420];snprintf(body,sizeof(body),"%s%s%s",dj_str(pr,"name","打印机"),*u->title?" · ":"",u->title);
-                desk_notify(d,notice,body,!strcmp(mode,"sound"));
+                desk_notify_from(d,DSC_MSG_PRINTER,notice,body,!strcmp(mode,"sound"));
             }
         }
     }

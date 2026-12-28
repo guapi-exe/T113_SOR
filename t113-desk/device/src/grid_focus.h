@@ -103,7 +103,7 @@ static void advance_grid_focus(Renderer *r,uint64_t now,uint64_t sample){
     /* A touch handoff starts transparent. Reverse turns keep their current ink. */
     f->opacity=coordinate(fmin(255-320*p*(1-p),f->from_opacity+750*p));
     grid_focus_damage(r);
-    lv_disp_set_default(r->display);lv_refr_now(r->display);
+    r->ui_pending|=UI_RING;
     uint64_t end=desk_millis();
     if(f->frames&&end-f->last>f->gap)f->gap=end-f->last;
     if(end-now>f->work)f->work=end-now;

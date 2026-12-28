@@ -388,10 +388,136 @@
       "alphaSha256": "541bbb4b75ca7038b133236bee56d2fba820aac0837e0e0a68240058b23472ab"
     },
     {
+      "name": "github",
+      "svgSha256": "9dae2ebc3fd31dfc3fd979f677c950ddf31bbecf35a5c23e676566dcdd2efbfb",
+      "alphaSha256": "1c02767335be6c4bf72fca3f2cfb7631af1d3fde9fbe78e74999ae249dfe2dbf"
+    },
+    {
+      "name": "git-merge",
+      "svgSha256": "88afefc037a9a5f4ea9b925527801addacdae194cd578a387248df1f210a3af3",
+      "alphaSha256": "559f012bcf655ea9ed96e58636cc2b5425dde08c6dbd1be304a3055c9576ad93"
+    },
+    {
+      "name": "git-pull-request",
+      "svgSha256": "c803dc66f8258025ca6ee744ec616627ec8897ea4b36a4afd9f7cbdd548b7896",
+      "alphaSha256": "9397d6c5801d747adba5addd70ff96015f90ded0a0595706e59a827abbfbc5ae"
+    },
+    {
+      "name": "git-commit-horizontal",
+      "svgSha256": "5e60ec3b7d0c7e0f732f18eed21a93259cfb9ed9406efefb0b5060b7e140b632",
+      "alphaSha256": "ad1c0439cdb65354a47753626ae5efdc6589f13f578747747fdea2352c4dabbe"
+    },
+    {
+      "name": "git-branch",
+      "svgSha256": "7a1816b6df50270fcfdd752232a14dce9545bef62194f4791383a07fe1028377",
+      "alphaSha256": "7a91bd3761ddb978badc388ad363836142ee299fd6769dcc6431a43c5722479d"
+    },
+    {
+      "name": "git-fork",
+      "svgSha256": "d6f542b969d64e648c840c62d44e1b2802b388e986d3ef9b92a12a6e290b655c",
+      "alphaSha256": "c2ea098469837c61990c127da1a6b3b092b7b15053abccc233dd1b488061a1ca"
+    },
+    {
+      "name": "star",
+      "svgSha256": "af2af82721dc94590e2941c45ad12004540a94afdb2d33c89db035c12ffebd4b",
+      "alphaSha256": "07fbdbd5b9f3801d7d01628d0e7e9fb22cbee7ae24b816edcf74b047b6904d52"
+    },
+    {
+      "name": "book-marked",
+      "svgSha256": "6c2fd0fb2c6843128dc039438eacca2e6087e8a646e8a2d985f7cfa7187b075f",
+      "alphaSha256": "daa39cc03465e679afa3b1410ea615f1847b4c057b75fd9a0b09a1a49e107993"
+    },
+    {
+      "name": "circle-dot",
+      "svgSha256": "9b93ca6806e38586412929a267f0135ed076e4e66b86909c6188047f477d5d58",
+      "alphaSha256": "0cb5298bbf260332ce71383bb58dc38e4e00836e4891f78b5f2bf74743930984"
+    },
+    {
+      "name": "message-square",
+      "svgSha256": "c218125192ed6dd6b13b8b29f8c07a273444849daecc1f63345b40e75c885a2c",
+      "alphaSha256": "f649ebf45cf833fda52ed831add8965b6b0b26d0d657fb51fddf98b64579a725"
+    },
+    {
+      "name": "package",
+      "svgSha256": "f89d543fe79ca852188f8d003def14a49cb789778316542b7a3f00fb55c15c3d",
+      "alphaSha256": "f80725bdb7a2695db6a410b6bbd2140636ba22d1df632f8af83911672a54aed9"
+    },
+    {
+      "name": "server",
+      "svgSha256": "5845b64f37de520b8bb7731d781e317d2422f65220d44cc394dc28d4593828ed",
+      "alphaSha256": "26e5cc0d34d1d56481400861972424a28b55becb58afd4b5a10bdda94086d1fe"
+    },
+    {
+      "name": "hard-drive",
+      "svgSha256": "77c81f87387953343019d38dbbd65ed8d7221e381b2188b466f9fbde78cb0104",
+      "alphaSha256": "bd74ff5da5980ab08f13269b9983e895fb9c78b661f431b45127016266ddf5f9"
+    },
+    {
+      "name": "lightbulb",
+      "svgSha256": "a9462127288ce9e3c844f1cf2cb58b76cb1085925d9bf3dcb95431979bfc5682",
+      "alphaSha256": "65f83a65b1af1fed2b79f9f7f0b0a946a6a9d681b5b9d6da7c3ae0d6eac2f2b0"
+    },
+    {
+      "name": "house",
+      "svgSha256": "e5a63c24016639552924d7e1f638b53859f48c77fa574ae52052c00a15d11755",
+      "alphaSha256": "d10658d1953d071b7912272d4808da0e66faa656b4eb80ca4ed40ff93f3cddd6"
+    },
+    {
+      "name": "plug",
+      "svgSha256": "66c7077587279b0ce7ec2d02ed3787a9132591d32241ba6d463b90449ef4bc50",
+      "alphaSha256": "86b2be15a0b886b785783eeb3e70ee37280f52f26e1ef3d4b0908d9e7bcada88"
+    },
+    {
+      "name": "door-open",
+      "svgSha256": "d0662e4a653d285aca9b3be004d97450b5548aa2f3306df4929b0f79bed7f51e",
+      "alphaSha256": "5c06c15986df7a2cac4cef1de6a78d38c731fd2b0664da7fc6c0d2ebc01155fa"
+    },
+    {
+      "name": "pin",
+      "svgSha256": "6d2fc2f75ada14fd9647857b560d971c0a33f6785fddf3d9239b43c09437e0ec",
+      "alphaSha256": "5fb001d2f32ea4b172ca00f0de18bbf657b1709dc06775d151a77e98359dca5f"
+    },
+    {
+      "name": "layers",
+      "svgSha256": "35554150a4f2b333bb75f673cc9c5cfc650ea79a0d65f3081cab77a25b48fd6e",
+      "alphaSha256": "2243f7af869117324bb405e350573631281a49c9c4dc23b7ee5fa254c901dd85"
+    },
+    {
+      "name": "bell",
+      "svgSha256": "47cbc5f5288fb3eabff6a27d19889d23637ed32a436b0967d8a93000d4331c46",
+      "alphaSha256": "c05b52181f8f9f6e0e130019a57a0503e59109fc1e8d0cc8276c539003e13b2d"
+    },
+    {
+      "name": "power",
+      "svgSha256": "bf19e60b22e20894a94dc20328bf8adb04c67a25c65f97ac68090ca295b7b14f",
+      "alphaSha256": "14f7d14876f804fa82dfd7ab6f829dff40517b7dce9bcf29e47352d8669c0025"
+    },
+    {
+      "name": "calendar-days",
+      "svgSha256": "42832efb9eabd18c0961ee53bf9ff5b207fde2f5156438b0b205f46d8ad73b37",
+      "alphaSha256": "36b52c5007c1443509690a6889a89a66b79b826b0433dad11cdaa1a96df246b6"
+    },
+    {
+      "name": "circle-alert",
+      "svgSha256": "cc41a52a3b9b2f5378a07a40bd2e04420111241a651c5b0a2041dcbef0f4c6a3",
+      "alphaSha256": "06e4868f17b1b173144e7b5d675d350eec7bbd463ccc3661791167a71e947efa"
+    },
+    {
+      "name": "wifi-off",
+      "svgSha256": "832a1b40a3cb66053aca8863240c23b1358e05626dc49e786e027a6d04626e6f",
+      "alphaSha256": "edb17cf048b2c692c383530530d98b525683e81c6813bc9a1b3db1e68b818446"
+    },
+    {
       "name": "gpu",
       "source": "DSC",
       "svgSha256": "5c1aa8c27797b7f01c3d5c7da8fa2f5f3aa9156534455e837042a0874e649642",
       "alphaSha256": "0b45a65c7aa28b58021d0437c1fea56f0edd07e61797d10597b508d875f96f7a"
+    },
+    {
+      "name": "printer-3d",
+      "source": "DSC",
+      "svgSha256": "51134e034f1d58427e72c40444cedde7c9647ba2290547f53427b9fbd4f82a41",
+      "alphaSha256": "168a724f0a413a0ab1d70ba78387494d9f4c5f2b521f53d48a1702762b02720a"
     }
   ]
 }

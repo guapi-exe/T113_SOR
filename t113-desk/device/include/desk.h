@@ -18,12 +18,35 @@ uint16_t *desk_cover_decode(const uint8_t *,size_t,int,int);
 #define DESK_ERR 256
 #define DESK_WIDTH 2048
 #define DESK_HEIGHT 1536
+/* Bounded rolling tails; no allocation or sorting on the render path. */
+#define DESK_CARD_TIMES 64
+typedef struct DeskCardTimes {
+    uint32_t us[DESK_CARD_TIMES];
+} DeskCardTimes;
+typedef struct {
+    uint64_t renders, failed, hits, misses, last_us, total_us, peak_us, updated_ms, rate_at;
+    uint64_t frames, frame_total, frame_peak, frame_last, slow_frames, scene_last;
+    unsigned frame_budget;
+    DeskCardTimes lua_times, frame_times;
+    unsigned nodes, node_peak, heap, heap_peak, rate_count;
+    double hz;
+    int preview;
+    char status[20];
+} DeskCardPerf;
+typedef struct DeskChunk { unsigned char *bytes;size_t size;uint64_t used_at; } DeskChunk;
 typedef struct DeskCard {
     char id[49];
     char *source;
     cJSON *manifest, *settings, *state;
     int enabled, builtin;
-    uint64_t next_refresh;
+    uint64_t next_refresh, preview_until;
+    cJSON *preview_cache;
+    int preview_light, preview_focus;
+    unsigned preview_bytes;
+    uint64_t preview_used;
+    time_t preview_second;
+    DeskChunk chunk;
+    DeskCardPerf perf;
     char error[DESK_ERR];
 } DeskCard;
 #include "wheel_power.h"
@@ -45,11 +68,26 @@ typedef struct DeskHome {
     double tap_x,tap_y;
     double levels[40];
     unsigned level_index;
-    int direction,drop_target;
-    unsigned detail_revision;
+    int direction,drop_target,drop_moved,volume_start;
+    unsigned detail_revision,notice_revision;
     char notice[DESK_ERR];
 } DeskHome;
-typedef struct DeskNotice {char title[80],message[256];time_t at;int audible;} DeskNotice;
+#define DESK_SCROLL_HISTORY 16
+#define DESK_DRAG_SCROLL 12
+/* View state only. Never serialise a gesture or write offsets to flash. */
+typedef struct DeskScrollMark {
+    char owner[49],key[49];int offset,portrait;uint64_t used;
+} DeskScrollMark;
+typedef struct DeskScroll {
+    DeskScrollMark history[DESK_SCROLL_HISTORY];uint64_t clock;
+    int slot,live,visible,base,lo,hi,limit,top,height,scene_h,action_start,action_end;
+    double position,velocity,start,last;
+    uint64_t moved,frame,next;
+    int tracking,coasting,dirty,recycling;
+    unsigned shifts,rebinds,clipped,recycled;
+} DeskScroll;
+enum { DSC_MSG_SYSTEM, DSC_MSG_PRINTER, DSC_MSG_PC, DSC_MSG_NOTES, DSC_MSG_CLOCK, DSC_MSG_SLOT };
+typedef struct DeskNotice {unsigned source;char title[80],message[256];time_t at;uint64_t received;unsigned id,repeats;int audible,seen;} DeskNotice;
 typedef struct Desk {
     char state_dir[DESK_PATH], cards_dir[DESK_PATH], token[257], bind[64];
     char legacy[DESK_PATH], stock_key[256], stock_symbols[512], audio_device[128];
@@ -59,7 +97,12 @@ typedef struct Desk {
     cJSON *settings, *data, *frame;
     DeskCard cards[DESK_MAX_CARDS];
     size_t card_count;
+    DeskChunk kit_chunk;
+    uint64_t frame_cards; /* Which cards contributed to this composed frame. */
     uint64_t last_tick, next_carousel, next_provider;
+    uint64_t selection_due;
+    char selection_id[65];
+    unsigned selection_events,selection_saves,selection_failures;
     time_t data_received;
     time_t stock_next_allowed;
     unsigned stock_next_index;
@@ -68,6 +111,7 @@ typedef struct Desk {
     int backlight_last;unsigned backlight_writes;
     DeskDisplay display;
     DeskHome home;
+    DeskScroll scroll;
     void *touch;
     uint64_t touch_retry,touch_sample_at;
     int legacy_watch_socket,legacy_hold_baseline,legacy_multi;
@@ -93,6 +137,7 @@ typedef struct Desk {
     uint64_t cast_first_at;
     void *renderer, *providers, *companion;
     struct DeskWeather *weather;
+    struct DeskLinks *links;
     /* Keep the resume descriptor outside the renderer so video mode can free
      * the complete 2K canvas, DMA surfaces, widget tree and font caches. */
     char renderer_framebuffer[DESK_PATH];
@@ -111,9 +156,10 @@ typedef struct Desk {
     void *notes, *printers, *printer_editor;
     int touch_navigation;
     DeskNotice notices[16], history[32];
-    unsigned history_next,history_count,unread,notice_revision;
+    unsigned history_next,history_count,unread,notice_revision,notice_serial;
     cJSON *computer;
     uint64_t computer_at;
+    int computer_phase;
     unsigned notice_head,notice_count;
     uint64_t notice_start;
     void *screen_terminal;
@@ -128,6 +174,13 @@ typedef struct Desk {
     int hub_confirmed;
     int panel_reopen_failed;
 } Desk;
+
+/* This is the age of the last PC sample received over the link, not the PC clock. */
+static inline int desk_pc_phase(const Desk *d,uint64_t now){
+    if(!d->computer)return 0;
+    uint64_t age=now>d->computer_at?now-d->computer_at:0;
+    return age>=9000?0:age>=7000?2:1;
+}
 int desk_grid_step(Desk *d,const cJSON *ids,int index,int delta);
 int desk_ui_begin(Desk *d);
 int desk_local_event(Desk *d,const cJSON *event,char *error);
@@ -140,7 +193,10 @@ int desk_ui_action(Desk *d,const char *id,char *err);
 cJSON *desk_orientation_status(const Desk *d);
 int desk_orientation_action(Desk *d,const cJSON *body,char *error);
 int desk_touch_accel(const Desk *d,DeskAccel *sample);
+void desk_notify_from(Desk *d,unsigned source,const char *title,const char *message,int audible);
 void desk_notify(Desk *d,const char *title,const char *message,int audible);
+void desk_inbox_read(Desk *d,unsigned id,int remove_entry);
+void desk_toasts_clear(Desk *d);
 void desk_notes_take_draft(Desk *d,cJSON *draft);
 void desk_notes_editor_context(Desk *d,cJSON *ctx);
 int desk_notes_editor_error(Desk *d,const char *message);
@@ -174,6 +230,7 @@ cJSON *desk_display_status(Desk *d);
 cJSON *desk_display_scene(Desk *d,int width,int height);
 cJSON *desk_context(Desk *d, DeskCard *card);
 cJSON *desk_card_json(const DeskCard *card);
+uint64_t desk_micros(void);
 uint64_t desk_millis(void);
 void desk_sleep(unsigned ms);
 void desk_iso(time_t value, char out[32]);
@@ -231,13 +288,16 @@ cJSON *desk_card_scene(Desk *d, DeskCard *card);
 int desk_card_event(Desk *d,DeskCard *card,const cJSON *event,char *error);
 int desk_store_card_state(Desk *d,DeskCard *card,cJSON *owned,char *error);
 /* Normalized logical scene coordinates; 1 handled, 0 no target, -1 error. */
+cJSON *desk_card_target(Desk *d,double x,double y,int *index,double *hit_y);
 int desk_card_touch(Desk *d,double x,double y,char *error);
+void desk_renderer_touch_cue(Desk *d,const char *phase,double x,double y);
 int desk_card_swipe_tab(Desk *d,int direction,char *error);
 cJSON *desk_home_scene(Desk *d);
 int desk_home_key(Desk *d,const char *key,int delta,char *error);
 int desk_home_control(Desk *d,char *error);
 int desk_home_touch(Desk *d,const char *phase,double x,double y,char *error);
 int desk_home_dragging_slider(const Desk *d);
+void desk_home_slider_sync(Desk *d,const cJSON *next);
 int desk_home_sample(Desk *d,uint64_t now);
 typedef struct { int id; double x,y; } DeskTouchPoint;
 int desk_ui_touch_frame(Desk *d,const DeskTouchPoint *points,int count,int capacity);
@@ -248,12 +308,28 @@ void desk_touch_timing(const Desk *d,cJSON *status);
 int desk_touch_notify_fd(const Desk *d);
 cJSON *desk_lua_call(const char *source, const char *function, const cJSON *ctx,
                      const cJSON *event, char *error);
+cJSON *desk_lua_measured(const char *source,const char *function,const cJSON *ctx,
+                         const cJSON *event,char *error,size_t *peak);
+cJSON *desk_run_card(Desk *d,DeskCard *card,const char *fn,const cJSON *ctx,
+                     const cJSON *event,char *error,size_t *peak);
+cJSON *desk_card_metrics(Desk *d);
+void desk_card_invalidate(Desk *d,const char *id);
+void desk_card_invalidate_auto(Desk *d,const char *id);
+void desk_card_open(Desk *d,DeskCard *card);
 int desk_init(Desk *d, const char *cards, const char *state, char *error);
 void desk_close(Desk *d);
 DeskCard *desk_find(Desk *d, const char *id);
 int desk_install(Desk *d, const char *id, const cJSON *package, char *error);
 int desk_remove(Desk *d, const char *id, char *error);
 int desk_save_settings(Desk *d, const cJSON *settings, char *error);
+const char *desk_wall_id(const cJSON *settings);
+int desk_wall_slot(const Desk *d,const char *id);
+void desk_wall_prune(Desk *d,int keep);
+unsigned char *desk_wall_load(const Desk *d,const char *id,size_t *length);
+cJSON *desk_wall_exchange(Desk *d,const cJSON *body,int *status,char *error);
+cJSON *desk_card_wall_exchange(Desk *d,const char *name,const cJSON *body,int *status,char *error);
+unsigned char *desk_card_photo(Desk *d,const char *name,const char *id,size_t *n);
+void desk_card_decorate(const DeskCard *card,cJSON *node);
 int desk_save_data(Desk *d, const cJSON *data, char *error);
 int desk_renderer_defer_data(Desk *d);
 int desk_save_integration(Desk *d, const cJSON *settings, char *error);
@@ -265,6 +341,10 @@ int desk_clock_notice_event(Desk *d,const cJSON *event,char *error);
 cJSON *desk_state(Desk *d);
 cJSON *desk_health(Desk *d);
 int desk_render(Desk *d, char *error);
+cJSON *desk_scroll_offsets(Desk *d,const char *owner);
+int desk_scroll_input(Desk *d,const char *phase,double dx,double dy,uint64_t now);
+int desk_scroll_tick(Desk *d,uint64_t now);
+int desk_renderer_scroll(Desk *d,int offset);
 void desk_notes_load(Desk *d);
 void desk_notes_close(Desk *d);
 cJSON *desk_notes_snapshot(Desk *d);
@@ -311,6 +391,7 @@ const cJSON *desk_companion_config(Desk *d);
 const char *desk_companion_animation(Desk *d);
 const char *desk_companion_bubble(Desk *d);
 void desk_renderer_poll(Desk *d);
+unsigned desk_renderer_wait_ms(const Desk *d,unsigned ceiling);
 int desk_renderer_notify_fd(const Desk *d);
 void desk_renderer_forget_pages(Desk *d);
 void desk_renderer_deck_press(Desk *d);

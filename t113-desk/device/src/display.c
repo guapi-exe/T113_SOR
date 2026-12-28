@@ -9,9 +9,30 @@
 #include <stdint.h>
 
 static cJSON *idle_defaults(void){return dj_parse("{\"enabled\":false,\"idleSeconds\":300,\"style\":\"digital\",\"hourFormat\":\"24h\",\"showSeconds\":false,\"showDate\":true,\"brightness\":8,\"positionDrift\":true,\"fadeSeconds\":2}");}
+/* Retire the launcher only. Game content, saves and custom card IDs are independent. */
+static int remove_pocket_tile(cJSON *settings){
+    cJSON *order=dj_get(settings,"cardOrder"),*grid=dj_get(settings,"gridLayout");
+    cJSON *maps[]={dj_get(settings,"cardSpans"),dj_get(grid,"landscape"),dj_get(grid,"portrait")};
+    int changed=0;
+    if(cJSON_IsArray(order))for(int i=cJSON_GetArraySize(order)-1;i>=0;i--){
+        cJSON *id=cJSON_GetArrayItem(order,i);
+        if(cJSON_IsString(id)&&!strcmp(id->valuestring,"pocket")){
+            cJSON_DeleteItemFromArray(order,i);changed=1;
+        }
+    }
+    for(size_t i=0;i<sizeof(maps)/sizeof(maps[0]);i++)if(cJSON_IsObject(maps[i])&&dj_get(maps[i],"pocket")){
+        cJSON_DeleteItemFromObjectCaseSensitive(maps[i],"pocket");changed=1;
+    }
+    if(!strcmp(dj_str(settings,"activeCardId",""),"pocket")){
+        cJSON *first=cJSON_IsArray(order)?cJSON_GetArrayItem(order,0):NULL;
+        dj_set(settings,"activeCardId",cJSON_CreateString(cJSON_IsString(first)?first->valuestring:"clock"));changed=1;
+    }
+    return changed;
+}
 int desk_settings_migrate(cJSON *settings){
     cJSON *idle,*defaults,*item;int changed=0;
     if(!dj_type(settings,cJSON_Object))return 0;
+    changed=remove_pocket_tile(settings);
     defaults=dj_parse("{\"mode\":\"wired\",\"profile\":\"balanced\",\"fpsLimit\":60}");
     cJSON *stream=dj_get(settings,"secondaryDisplay");
     if(!stream){dj_set(settings,"secondaryDisplay",dj_clone(defaults));changed=1;}

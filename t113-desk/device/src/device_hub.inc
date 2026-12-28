@@ -135,7 +135,7 @@ static void hub_route(Desk *d,Client *c){
     if(!strcmp(op,"storage")||!strcmp(op,"clean")){
         if(strcmp(op,"clean")||(!d->maintenance_requested&&!d->pocket))result=hub_storage(d,!strcmp(op,"clean"));
     }else if(!strcmp(op,"games")){
-        if(hub_ready(d)){
+        if(desk_find(d,"pocket")&&hub_ready(d)){
             char error[DESK_ERR]={0};desk_display_input_at(d,now,time(NULL));
             ok=desk_pocket_open(d,error);
         }
@@ -146,7 +146,7 @@ static void hub_route(Desk *d,Client *c){
     }else if(!strcmp(op,"notice")){
         const char *title=dj_str(v,"title",""),*text=dj_str(v,"message","");
         if(*title&&strlen(title)<80&&strlen(text)<256&&(!d->hub_notice_at||now-d->hub_notice_at>=800)){
-            desk_notify(d,title,text,1);d->hub_notice_at=now;ok=1;
+            desk_notify_from(d,DSC_MSG_PC,title,text,1);d->hub_notice_at=now;ok=1;
         }
     }else if(strlen(owner)>=16&&strlen(owner)<sizeof d->hub_owner){
         int resume=!strcmp(op,"resume")&&hub_resumable(d,now)&&!strcmp(d->hub_resume_owner,owner);

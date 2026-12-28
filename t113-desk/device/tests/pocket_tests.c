@@ -473,6 +473,19 @@ int main(int argc,char **argv){
     char testroot[DESK_PATH];REQUIRE(argc>=3&&desk_mkdir(argv[2]));
     snprintf(testroot,sizeof testroot,"%s/run-%llu",argv[2],(unsigned long long)desk_millis());
     REQUIRE(desk_init(&d,argv[1],testroot,error));
+    /* Production discovery must ignore a leftover game bundle. Explicitly
+     * add the fixture here only, to keep exercising saved-game recovery and
+     * its optional grid shortcut without making either an entry point. */
+    REQUIRE(!desk_find(&d,"pocket") && d.card_count<DESK_MAX_CARDS);
+    DeskCard *fixture=&d.cards[d.card_count++];char fixture_path[DESK_PATH];
+    strcpy(fixture->id,"pocket");fixture->builtin=1;
+    snprintf(fixture_path,sizeof fixture_path,"%s/pocket/manifest.json",argv[1]);
+    char *manifest=desk_read(fixture_path,65536);REQUIRE(manifest);
+    fixture->manifest=dj_parse(manifest);free(manifest);
+    snprintf(fixture_path,sizeof fixture_path,"%s/pocket/card.lua",argv[1]);
+    fixture->source=desk_read(fixture_path,DESK_MAX_SOURCE);
+    fixture->settings=cJSON_CreateObject();fixture->state=cJSON_CreateObject();
+    REQUIRE(fixture->manifest&&fixture->source&&fixture->settings&&fixture->state);
     const char *output=argc>=5?argv[4]:NULL;
     d.home.enabled=1;d.width=output?2048:1024;d.height=output?1536:768;d.orientation.initialized=1;d.orientation.applied=0;
     if(argc>=4)snprintf(d.font_path,sizeof d.font_path,"%s",argv[3]);
@@ -487,7 +500,7 @@ int main(int argc,char **argv){
         char file[DESK_PATH];snprintf(file,sizeof file,"%s/%s",path,temp_files[i]);remove(file);
     }
     REQUIRE(desk_renderer_init(&d,NULL,error));REQUIRE(desk_render(&d,error));
-    d.home.panel=d.home.dock=1;d.home.option=6+desk_tv_supported();REQUIRE(desk_render(&d,error));image(&d,output,"mode");press(&d);
+    REQUIRE(desk_pocket_open(&d,error));
     extended_library(&d,output,path);
     library_features(&d,output,path);
     game_file(path,"broken.gb",1);game_file(path,"star test.GB",0);game_file(path,"skipped.zip",0);tap(&d,869,55);

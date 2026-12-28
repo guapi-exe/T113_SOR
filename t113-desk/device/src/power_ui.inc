@@ -6,6 +6,8 @@ static int ui_battery_changed(const DeskBatteryView *a,const DeskBatteryView *b,
     if(!detail)return 0;
     return a->source!=b->source||a->battery_mv!=b->battery_mv||a->percent!=b->percent||
            a->temperature_dc!=b->temperature_dc||a->temp_verified!=b->temp_verified||
+           a->temp_estimated!=b->temp_estimated||a->input_limit_ma!=b->input_limit_ma||
+           a->charge_limit_ma!=b->charge_limit_ma||
            a->charge_ma!=b->charge_ma||a->charge_mw!=b->charge_mw||a->input_mv!=b->input_mv||
            a->limit_reason!=b->limit_reason;
 }
@@ -80,11 +82,11 @@ static void ui_battery_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
     ui_text(v,"battery-percent",(Box){135,cy-18,189,82},text,54,level);
     ui_text(v,NULL,(Box){376,cy-63,284,38},"供电来源",20,v->muted);
     ui_text(v,"battery-source",(Box){376,cy-11,295,66},ui_power_source(b->source),32,v->fg);
-    ui_text(v,NULL,(Box){720,cy-63,248,38},"电池温度",20,v->muted);
+    ui_text(v,"battery-temp-label",(Box){720,cy-63,248,38},b->temp_estimated?"电池温度（估算）":"电池温度",20,v->muted);
     svg_icon(&v->c,"thermometer",(Box){715,cy+4,36,36},v->muted);
-    int valid=b->temp_verified&&b->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
+    int valid=(b->temp_verified||b->temp_estimated)&&b->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
     if(valid)snprintf(text,sizeof text,"%.1f °C",b->temperature_dc/10.);
-    else strcpy(text,b->temp_verified?"--":"未核实");
+    else strcpy(text,"--");
     ui_text(v,"battery-temperature",(Box){761,cy-11,204,66},text,32,valid?v->fg:v->muted);
 
     y+=h+16;h=space*(tall?39:26)/100;
@@ -124,5 +126,11 @@ static void ui_battery_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
     cJSON_AddStringToObject(bar,"background",v->fill);cJSON_AddNumberToObject(bar,"radius",5*v->c.scale);
     cJSON_AddNumberToObject(bar,"value",clamp(actual,0,100)/100.);
     if(power_limited(b))rect(&v->c,(Box){59+908*cap/100,by-11,3,22},1,warn);
-    ui_text(v,"battery-note",(Box){60,y+h*81/100-22,908,44},ui_power_note(b),19,fault?danger:v->muted);
+    const char *note=ui_power_note(b);
+    if(!fault && !power_limited(b) && b->charge_limit_ma>0 && b->input_limit_ma>0 &&
+       b->limit_reason && !strcmp(b->limit_reason,"none")){
+        snprintf(text,sizeof text,"充电上限  %d mA      ·      充电口输入上限  %d mA",b->charge_limit_ma,b->input_limit_ma);
+        note=text;
+    }
+    ui_text(v,"battery-note",(Box){60,y+h*81/100-22,908,44},note,19,fault?danger:v->muted);
 }

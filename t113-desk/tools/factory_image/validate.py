@@ -9,6 +9,34 @@ def index(tree):
         i[m.name]=(m.type,m.linkname,m.mode,m.uid,m.gid,m.devmajor,m.devminor,m.size,sha(tree.extractfile(m).read()) if m.isfile() else None)
     return i
 
+def check_factory_payload(readback, project, arm):
+    # Verify both the immutable files and the exact list copied on first boot.
+    base = 'opt/dsc/factory/'
+    paths = set(factory_card_paths())
+    expected = {base + rel for rel in paths}
+    actual = {m.name for m in readback if m.name.startswith(base + 'cards/') and not m.isdir()}
+    assert actual == expected, (expected - actual, actual - expected)
+    index = readback.extractfile('opt/dsc/factory.files').read().decode().splitlines()
+    rows = [line for line in index if line.split(' ', 2)[-1].startswith('cards/')]
+    verified = []
+    for rel in sorted(paths):
+        src = (project / rel).read_bytes()
+        member = readback.getmember(base + rel)
+        assert member.isfile() and member.mode == 0o644 and readback.extractfile(member).read() == src, rel
+        verified.append(f'{hashlib.md5(src).hexdigest()} 644 {rel}')
+    assert rows == verified, 'Incomplete, stale or duplicated card entries in factory.files'
+    for rel, mode in [('bin/dsc-ssh', 0o755), ('licenses/dsc-ssh.LICENSE', 0o644), ('bin/side-screen', 0o755)]:
+        member = readback.getmember('opt/dsc/' + rel)
+        assert member.isfile() and member.mode == mode, rel
+        shipped = readback.extractfile(member).read()
+        assert shipped and shipped == (arm / member.name.rsplit('/', 1)[-1]).read_bytes(), rel
+        if rel == 'bin/dsc-ssh':
+            assert shipped[:5] == b'\x7fELF\x01' and shipped[18:20] == b'\x28\0' and b'/proc/net/dev' in shipped
+        elif rel.endswith('.LICENSE'):
+            assert all(notice in shipped for notice in (b'Go\n\n', b'golang.org/x/crypto\n\n', b'golang.org/x/sys\n\n'))
+    assert readback.getmember('opt/dsc/assets/certs/cacert.pem').size > 0
+
+
 def check():
     data=image.read_bytes();rec=verify_parts(data);base=verify_parts(src.read_bytes())
     assembly.check_nand(dict(rec))
@@ -31,7 +59,7 @@ def check():
         print('Base files updated:',[k for k in s if b.get(k)!=s[k]])
         populate()
         for n,(raw,mode) in new.items():assert b[n][2:5]==(mode,0,0) and readback.extractfile(n).read()==raw,n
-        forbidden={'pairing-token','board.key','peer.sha256','board.crt','core.key','authorized_keys','settings.json','settings','printers.json','notes.json','shadow-','history','private.pem'}
+        forbidden={'pairing-token','links-private.json','monitor-ed25519.seed','board.key','peer.sha256','board.crt','core.key','authorized_keys','settings.json','settings','printers.json','notes.json','shadow-','history','private.pem'}
         for n,m in b.items():
             assert n.split('/')[-1] not in forbidden and not n.startswith(('mnt/UDISK/','mnt/dsc-apps/')),n
             if m[0]==tarfile.REGTYPE:
@@ -71,12 +99,7 @@ def check():
         assert readback.extractfile('opt/dsc/factory/bin/dsc-update-helper').read()==(here/'arm/dsc-update-helper').read_bytes()
         assert readback.extractfile('etc/dsc-storage/factory-version').read().decode().strip()==version
         assembly.check_root(readback)
-        seeds=readback.extractfile('opt/dsc/factory.files').read().decode().splitlines()
-        for card_id in ('pc-monitor','weather','pocket','music','calendar'):
-            for part in ('manifest.json','card.lua'):
-                rel=f'cards/{card_id}/{part}'
-                assert any(line.endswith(' 644 '+rel) for line in seeds)
-                assert readback.extractfile('opt/dsc/factory/'+rel).read()==(root/'t113-desk'/rel).read_bytes()
-        print('Clean factory config, startup, computer and weather cards verified')
+        check_factory_payload(readback, root/'t113-desk', here/'arm')
+        print('Clean factory config, startup, receiver, SSH and', len(FACTORY_CARDS), 'cards verified')
         (here/'audit.json').write_text(json.dumps(dict(imageSha256=sha(data),items=len(rec),entries=len(b),armObjects=len(deps),flashTested=False),indent=2))
 if __name__=='__main__':check()

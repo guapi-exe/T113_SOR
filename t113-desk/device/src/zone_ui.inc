@@ -1,5 +1,4 @@
-/* Offline, paged city picker. The same scene is used during onboarding. */
-#define ZONE_PAGE_SIZE 12
+/* Offline city picker. Share the touch lane with onboarding and Wi-Fi. */
 static void zone_caption(char *out,size_t length,const DeskZone *z,time_t wall){
     char suffix[8];desk_zone_suffix(desk_zone_offset(z,wall),suffix);
     if(!z||!strcmp(z->id,"UTC"))snprintf(out,length,"协调世界时  ·  UTC");
@@ -13,7 +12,6 @@ static void ui_zone_row(SettingsCanvas *v,int row,const cJSON *cfg){
     ui_label(&v->c,NULL,(Box){914,y,55,h},"›",29,v->muted,"center");
     ui_hit(v,"zone-open",(Box){38,y+4,948,h-8});
 }
-static int zone_pages(const SettingsUI *u){return (desk_zone_count(u->region)+ZONE_PAGE_SIZE-1)/ZONE_PAGE_SIZE;}
 static void ui_zone_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
     const DeskZone *active=desk_zone_find(dj_str(d->settings,"timeZone","UTC"));
     time_t now=time(NULL);char text[128];const char *tabs[8];
@@ -21,13 +19,20 @@ static void ui_zone_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
     for(int i=0;i<groups;i++)tabs[i]=desk_zone_group(i);
     zone_caption(text,sizeof(text),active,now);
     ui_label(&v->c,"zone-active",(Box){570,12,421,48},text,19,v->muted,"right");
-    const int pages=zone_pages(u),gap=14,top=83;
-    /* Give single-page groups the space normally reserved for pagination. */
-    const int pitch=(height-(pages>1?241:158))/6;
-    for(int pos=0;pos<ZONE_PAGE_SIZE;pos++){
-        const DeskZone *z=desk_zone_item(u->region,u->zone_page*ZONE_PAGE_SIZE+pos);
+    const int gap=12,top=83,pitch=height>1000?126:100;
+    int rows=(desk_zone_count(u->region)+1)/2,room=height-166;
+    char key[32];snprintf(key,sizeof(key),"zones-%d",u->region);
+    int offset=ui_last_scroll(d,key);
+    if(u->zone_focus>=0){
+        int y=(u->zone_focus/2)*pitch;
+        offset=(int)lround((y+pitch>room?y-(room-pitch)/2:0)*v->c.sy);
+        u->zone_focus=-1;
+    }
+    UiLane lane=ui_begin_lane(v,key,top,room,rows,pitch,offset);
+    for(int pos=2*lane.first;pos<2*lane.end;pos++){
+        const DeskZone *z=desk_zone_item(u->region,pos);
         if(!z)break;
-        int x=28+(pos%2)*491,y=top+(pos/2)*pitch,h=pitch-gap,selected=z==active;
+        int x=28+(pos%2)*491,y=lane.y+(pos/2-lane.first)*pitch,h=pitch-gap,selected=z==active;
         Box box={x,y,477,h};char id[32];struct tm tm;
         rect(&v->c,box,14,selected?v->fill:v->panel);
         if(selected)rect(&v->c,(Box){x+12,y+h/2-13,4,26},2,v->ok);
@@ -45,13 +50,7 @@ static void ui_zone_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
         ui_label(&v->c,NULL,(Box){x+297,cy+4,155,26},text,16,v->muted,"right");
         ui_hit(v,id,box);
     }
-    int y=height-139;
-    if(pages>1){
-        ui_button(v,u->zone_page?"zone-prev":NULL,(Box){28,y,150,54},"上一页",0);
-        snprintf(text,sizeof(text),"%d  /  %d",u->zone_page+1,pages);
-        ui_label(&v->c,"zone-page",(Box){385,y,254,54},text,19,v->muted,"center");
-        ui_button(v,u->zone_page+1<pages?"zone-next":NULL,(Box){846,y,150,54},"下一页",0);
-    }
+    ui_end_lane(v,lane);
     ui_rail(v,tabs,groups,u->region,"zone-region");
     u->zone_minute=(int64_t)now/60;
 }
@@ -59,12 +58,11 @@ static void ui_zone_action(Desk *d,SettingsUI *u,const char *id,char *err){
     if(!strcmp(id,"back")){ui_page(d,u->zone_from);return;}
     if(!strncmp(id,"zone-region-",12)){
         int group=atoi(id+12);
-        if(group>=0&&group<desk_zone_group_count()){u->region=group;u->zone_page=0;}
-    }else if(!strcmp(id,"zone-prev"))u->zone_page=clamp(u->zone_page-1,0,zone_pages(u)-1);
-    else if(!strcmp(id,"zone-next"))u->zone_page=clamp(u->zone_page+1,0,zone_pages(u)-1);
+        if(group>=0&&group<desk_zone_group_count()){u->region=group;u->zone_focus=-1;}
+    }
     else if(!strncmp(id,"zone-pick-",10)){
-        int pos=atoi(id+10);if(pos<0||pos>=ZONE_PAGE_SIZE)return;
-        const DeskZone *z=desk_zone_item(u->region,u->zone_page*ZONE_PAGE_SIZE+pos);
+        int pos=atoi(id+10);if(pos<0||pos>=desk_zone_count(u->region))return;
+        const DeskZone *z=desk_zone_item(u->region,pos);
         if(!z)return;
         ui_page(d,u->zone_from);
         if(!strcmp(z->id,dj_str(d->settings,"timeZone","")))return;

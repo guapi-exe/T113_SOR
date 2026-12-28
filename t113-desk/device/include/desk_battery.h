@@ -16,6 +16,8 @@ typedef struct {
     int battery_mv, charge_mw;
     int percent, temperature_dc, charge_ma, brightness_cap;
     int brightness_effective, brightness_requested, input_mv, temp_verified;
+    /* Unverified TS conversions are display-only; validity is explicit even at 0 C. */
+    int temp_estimated, input_limit_ma, charge_limit_ma;
     DeskPowerSource source;
     const char *limit_reason;
 } DeskBatteryView;

@@ -1,14 +1,18 @@
 /* Full-screen settings and Wi-Fi share the home renderer and action map. */
 #include "wifi_control.inc"
 #include "key_grid.h"
-enum { UI_DISPLAY,UI_DESKTOP,UI_SAVER,UI_STREAM,UI_WIFI,UI_JOIN,UI_WELCOME,UI_GUIDE,UI_PAIR,UI_CHECK,UI_COLORS,UI_RECOVERY,UI_ERASE,UI_CONFIRM,UI_CONTROL,UI_NOTICES,UI_ZONES,UI_SLEEP_WINDOW,UI_TOUCH_TEST,UI_DIRECT,UI_BATTERY };
+enum { UI_DISPLAY,UI_DESKTOP,UI_SAVER,UI_STREAM,UI_WIFI,UI_JOIN,UI_WELCOME,UI_GUIDE,UI_PAIR,UI_CHECK,UI_COLORS,UI_RECOVERY,UI_ERASE,UI_CONFIRM,UI_CONTROL,UI_NOTICES,UI_ZONES,UI_SLEEP_WINDOW,UI_TOUCH_TEST,UI_DIRECT,UI_BATTERY,UI_SKIN,UI_GRID };
 typedef struct {
     int page,direct_from,network_page,network_from,editing,manual,shift,symbol,confirm;
     int wizard,safe,check_from,sheet,color,paired;
-    unsigned notices_seen;
+    unsigned notices_seen,notice_anchor,expanded;
+    /* Preserve the rendered filter set across refreshes while Clear is armed. */
+    struct { unsigned id,repeats; uint64_t received; } batch[32];
+    unsigned batch_count;
     int direct_stage,direct_hint;
     uint64_t reveal_until;
-    int notice_page,zone_from,region,zone_page;
+    int level,level_start,skin_from,inbox_filter;
+    int notice_page,zone_from,region,zone_focus;
     int sleep_start,sleep_end;
     int battery_from,battery_focus;
     uint64_t battery_next;
@@ -18,12 +22,13 @@ typedef struct {
     uint64_t touch_draw_at;
     int64_t zone_minute;
     uint64_t armed;
+    struct GridDraft *grid;
     cJSON *report;
     char message[100];
     Wifi wifi;
 } SettingsUI;
 typedef struct {
-    Canvas c;int height,guide_rows;
+    Canvas c;int height,guide_rows;cJSON *scene;
     const char *fg,*muted,*panel,*fill,*line,*bg,*ok;
     int dark;
 } SettingsCanvas;
@@ -97,9 +102,11 @@ static void ui_rail(SettingsCanvas *v,const char **tabs,int count,int selected,c
 }
 static void ui_page(Desk *d,int page);
 #include "direct_ui.inc"
+#include "ui_lane.inc"
 #include "zone_ui.inc"
 #include "sleep_ui.inc"
 #include "power_ui.inc"
+#include "skin_ui.inc"
 static void ui_settings(Desk *d,SettingsUI *u,SettingsCanvas *v){
     cJSON *cfg=d->settings,*idle=dj_get(cfg,"idleClock"),*mirror=dj_get(cfg,"secondaryDisplay");
     const char *tabs[]={"显示","桌面","屏保","副屏"};
@@ -109,6 +116,7 @@ static void ui_settings(Desk *d,SettingsUI *u,SettingsCanvas *v){
     rect(&v->c,(Box){28,84,968,ui_row_y(v,6)-84},16,v->panel);
     if(u->page==UI_DISPLAY){
         ui_power_setting(u,v,0,(int)dj_num(cfg,"brightness",50));
+        ui_button(v,"skin-open",(Box){418,(ui_row_y(v,1)+ui_row_y(v,2))/2-26,228,52},"主页个性化  ›",0);
         ui_options(v,1,"主题","theme",!strcmp(dj_str(cfg,"theme","dark"),"light"),2,(const char*[]){"深色","浅色"});
         ui_options(v,2,"旋转方式","rotation",d->orientation.enabled?(d->orientation.landscape_only?1:2):0,3,(const char*[]){"锁定","上下翻转","四向自动"});
         ui_options(v,3,"固定方向","angle",d->orientation.enabled?-1:desk_rotation(d)/90,4,(const char*[]){"0°","90°","180°","270°"});
@@ -144,8 +152,7 @@ static void ui_settings(Desk *d,SettingsUI *u,SettingsCanvas *v){
 static int wifi_rows(SettingsCanvas *v){return v->height>950?10:5;}
 static void ui_network(Desk *d,SettingsUI *u,SettingsCanvas *v){
     Wifi *w=&u->wifi;char s[128];int rows=wifi_rows(v),pitch=(v->height-(u->wizard?374:310))/rows;
-    int pages=w->count?(w->count+rows-1)/rows:1;
-    u->network_page=clamp(u->network_page,0,pages-1);
+    u->network_page=0;
     int scanning=w->scan&&w->waiting_scan!=2;
     if(!u->wizard)ui_button(v,"direct",(Box){623,12,181,48},"P2P 直连",0);
     ui_button(v,scanning?NULL:"scan",(Box){u->wizard?566:820,12,u->wizard?145:176,48},scanning?"扫描中…":"重新扫描",0);
@@ -156,12 +163,13 @@ static void ui_network(Desk *d,SettingsUI *u,SettingsCanvas *v){
     if(w->rssi<0)snprintf(s,sizeof(s),"%d dBm",w->rssi);else snprintf(s,sizeof(s),"%s",*w->address?"已连接":"");
     ui_label(&v->c,NULL,(Box){768,105,197,62},s,21,v->muted,"right");
     snprintf(s,sizeof(s),"附近网络    %d",w->count);ui_text(v,"wifi-count",(Box){36,197,360,49},s,21,v->muted);
-    if(w->count)rect(&v->c,(Box){28,246,968,clamp(w->count-u->network_page*rows,1,rows)*pitch},17,v->panel);
+    if(w->count)rect(&v->c,(Box){28,246,968,clamp(w->count,1,rows)*pitch},w->count>rows?0:17,v->panel);
     else ui_label(&v->c,NULL,(Box){55,246+rows*pitch/2-24,914,48},scanning?"正在扫描附近网络…":w->scan_error?"无线服务暂不可用，正在重试…":"暂未发现网络，将自动重新扫描",24,v->muted,"center");
-    for(int j=0;j<rows;j++){
-        int i=u->network_page*rows+j;if(i>=w->count)break;
-        Network *a=&w->list[i];int y=246+j*pitch;char id[24];snprintf(id,sizeof(id),"ap-%d",i);
-        if(j)rect(&v->c,(Box){58,y,908,1},0,v->line);
+    UiLane window=ui_begin_lane(v,"nearby",246,rows*pitch,w->count,pitch,ui_last_scroll(d,"nearby"));
+    for(int i=window.first;i<window.end;i++){
+        Network *a=&w->list[i];int y=window.y+(i-window.first)*pitch;
+        char id[24];snprintf(id,sizeof(id),"ap-%d",i);
+        if(i)rect(&v->c,(Box){58,y,908,1},0,v->line);
         int active=a->saved>=0&&a->saved==w->current_id&&!strcmp(w->current,a->name);
         ui_text(v,id,(Box){55,y,474,pitch},a->name,22,active?v->ok:v->fg);
         ui_text(v,NULL,(Box){550,y,220,pitch},active?"已连接":a->secure==NET_OTHER?"暂不支持":a->saved>=0?"已保存":a->secure?"WPA / WPA2":"开放",18,v->muted);
@@ -169,15 +177,9 @@ static void ui_network(Desk *d,SettingsUI *u,SettingsCanvas *v){
         ui_label(&v->c,NULL,(Box){780,y,145,pitch},s,19,v->muted,"right");
         if(!active&&a->secure!=NET_OTHER){ui_text(v,NULL,(Box){946,y,36,pitch},"›",25,v->muted);if(!scanning)ui_hit(v,id,(Box){32,y,960,pitch});}
     }
+    ui_end_lane(v,window);
     int y=v->height-(u->wizard?78:56),h=u->wizard?56:48;
     ui_button(v,"manual",(Box){28,y,196,h},"手动添加",!u->wizard);
-    if(pages>1){
-        int x=u->wizard?346:663;
-        snprintf(s,sizeof(s),"%d / %d",u->network_page+1,pages);
-        ui_label(&v->c,NULL,(Box){x+120,y,92,h},s,18,v->muted,"center");
-        ui_button(v,u->network_page?"page-prev":NULL,(Box){x,y,120,h},"上一页",0);
-        ui_button(v,u->network_page+1<pages?"page-next":NULL,(Box){x+213,y,120,h},"下一页",0);
-    }
     if(u->wizard)ui_button(v,"guide-next",(Box){776,y,220,h},"下一步",1);
     (void)d;
 }
@@ -226,6 +228,7 @@ static void ui_join(SettingsUI *u,SettingsCanvas *v){
     ui_button(v,go?"join-key":"next-field",(Box){794,y,194,h},go?"连接":"下一项",1);
 }
 #include "lifecycle_ui.inc"
+#include "grid_edit.inc"
 #include "centers.inc"
 static int ui_battery_open(Desk *d,char *err){
     SettingsUI *u=d->settings_ui;
@@ -238,10 +241,15 @@ static int ui_battery_open(Desk *d,char *err){
 static int ui_power_page(int page){return page==UI_DISPLAY||page==UI_CONTROL||page==UI_BATTERY;}
 cJSON *desk_ui_scene(Desk *d){
     SettingsUI *u=d->settings_ui;double scale=d->width/1024.;int dark=strcmp(dj_str(d->settings,"theme","dark"),"light")!=0;
-    cJSON *scene=cJSON_CreateObject();SettingsCanvas v={.dark=dark,.height=(int)lround(d->height/scale),
+    cJSON *scene=cJSON_CreateObject();SettingsCanvas v={.scene=scene,.dark=dark,.height=(int)lround(d->height/scale),
         .c={.nodes=cJSON_AddArrayToObject(scene,"nodes"),.sx=scale,.sy=scale,.scale=scale,.actions=cJSON_AddArrayToObject(scene,"actions")},
         .fg=dark?"#F7F5F8":"#1F2022",.muted=dark?"#ACAEAE":"#636669",.line=dark?"#39393B":"#E5E5E6",
         .panel=dark?"#232325":"#FFFFFF",.fill=dark?"#38383B":"#E6E7E9",.bg=dark?"#19191B":"#F6F6F5",.ok=dark?"#90C6A9":"#29734D"};
+    HomeSkin skin;const HomePalette *p=home_skin(d,&skin);
+    const cJSON *style=dj_get(d->settings,"appearance");
+    if(*dj_str(style,"tint","")||*dj_str(style,"accent","")){
+        v.bg=p->page;v.fg=p->ink;v.panel=p->paper;v.line=p->edge;v.ok=p->focus;v.fill=p->selected;
+    }
     cJSON_AddStringToObject(scene,"background",v.bg);cJSON_AddNumberToObject(scene,"width",d->width);cJSON_AddNumberToObject(scene,"height",d->height);
     /* Match portrait_page: 18 units above the header and 16 below the
      * footer, plus the centered 1024 x 1360 canvas margin. */
@@ -258,7 +266,7 @@ cJSON *desk_ui_scene(Desk *d){
     }
     int branded=u->page==UI_WELCOME||u->page==UI_RECOVERY;
     if(branded)stage_brand(&v,u->page==UI_WELCOME?"开机引导":"启动恢复");
-    else ui_text(&v,"settings-title",(Box){133,14,188,40},u->page==UI_DIRECT?"P2P 直连":u->page==UI_JOIN&&!u->manual?"连接网络":stage_title(u->page),27,v.fg);
+    else ui_text(&v,"settings-title",(Box){133,14,188,40},u->page==UI_SKIN?"主页个性化":u->page==UI_DIRECT?"P2P 直连":u->page==UI_JOIN&&!u->manual?"连接网络":stage_title(u->page),27,v.fg);
     const char *msg=(u->page==UI_WIFI||u->page==UI_JOIN)?u->wifi.notice:u->message;
     int msgw=u->page==UI_WIFI&&!u->wizard?287:u->page==UI_JOIN?487:u->page==UI_CHECK?196:u->page==UI_WIFI?232:294;
     if(u->page<=UI_STREAM||u->page==UI_CONTROL)msgw=140;
@@ -273,12 +281,16 @@ cJSON *desk_ui_scene(Desk *d){
         ui_battery_scene(d,u,&v);
     }else if(u->page==UI_CONTROL||u->page==UI_NOTICES){
         cJSON_AddBoolToObject(scene,"center",1);center_scene(d,u,&v);
-        cJSON_AddNumberToObject(scene,"networkPage",u->notice_page);
+        cJSON_AddNumberToObject(scene,"networkPage",u->inbox_filter*2+!!u->expanded);
+    }else if(u->page==UI_GRID){
+        grid_scene(d,u,&v);
+    }else if(u->page==UI_SKIN){
+        ui_skin_scene(d,u,&v);
     }else if(u->page==UI_SLEEP_WINDOW){
         ui_sleep_window(d,u,&v);
     }else if(u->page==UI_ZONES){
         ui_zone_scene(d,u,&v);
-        cJSON_AddNumberToObject(scene,"networkPage",u->region*32+u->zone_page);
+        cJSON_AddNumberToObject(scene,"networkPage",u->region);
     }else if(u->page==UI_DIRECT){
         cJSON_AddBoolToObject(scene,"directPanel",1);ui_direct_panel(d,&v);
     }else if(u->page>=UI_WELCOME)stage_scene(d,u,&v);
@@ -298,11 +310,12 @@ cJSON *desk_ui_scene(Desk *d){
 void desk_ui_close(Desk *d){
     SettingsUI *u=d->settings_ui;if(!u)return;
     if(u->wifi.joining)wifi_restore(&u->wifi);
-    cJSON_Delete(u->report);wifi_detach(&u->wifi);wifi_zero(u,sizeof(*u));free(u);d->settings_ui=NULL;
+    center_cancel_level(d,u);grid_free(u->grid);cJSON_Delete(u->report);wifi_detach(&u->wifi);wifi_zero(u,sizeof(*u));free(u);d->settings_ui=NULL;
     d->focused=0;d->home.dock=d->home.panel=d->home.option=0;
     d->next_carousel=desk_millis()+(uint64_t)dj_num(d->settings,"carouselSeconds",20)*1000;
 }
 static void ui_page(Desk *d,int page){SettingsUI *u=d->settings_ui;
+    center_cancel_level(d,u);
     if(u->page==UI_TOUCH_TEST)d->orientation_contact=0;
     u->reveal_until=0;u->direct_hint=0;
     u->page=page;u->confirm=0;d->home.option=0;}
@@ -314,6 +327,7 @@ static int ui_open(Desk *d,int network,char *err){
 }
 int desk_ui_refresh(Desk *d,uint64_t now){
     SettingsUI *u=d->settings_ui;
+    if(u->confirm>=4&&now-u->armed>=4800){u->confirm=0;return 1;}
     if(u->confirm==3&&now-u->armed>=6000){u->confirm=0;return 1;}
     if(u->page==UI_CONFIRM&&now-u->armed>=20000){ui_page(d,UI_CHECK);return 1;}
     if(u->page==UI_PAIR&&u->paired!=desk_has_clients()){u->paired=desk_has_clients();return 1;}
@@ -331,7 +345,7 @@ int desk_ui_refresh(Desk *d,uint64_t now){
     }
     if(u->page==UI_TOUCH_TEST)return u->touch_dirty&&now>=u->touch_draw_at;
     if(u->page==UI_ZONES)return u->zone_minute!=(int64_t)time(NULL)/60;
-    if(u->page==UI_NOTICES&&u->notices_seen!=d->notice_revision)return 1;
+    if(u->page==UI_NOTICES&&u->notices_seen!=d->notice_revision&&!d->home.pressed&&!d->scroll.coasting)return 1;
     if(u->page!=UI_WIFI&&!u->wifi.joining)return 0;
     int update=wifi_tick(&u->wifi,now);
     if(update==2)ui_page(d,UI_WIFI);
@@ -347,9 +361,7 @@ static void ui_network_action(Desk *d,SettingsUI *u,const char *id){
         wifi_detach(w);wifi_clear(w);w->target=index>=0?w->list[index]:(Network){.secure=NET_PSK,.saved=-1};
         u->editing=!u->manual;u->symbol=u->shift=0;ui_page(d,UI_JOIN);
         if(w->target.saved>=0)wifi_join(w);
-    }else if(!strcmp(id,"scan")){u->network_page=0;wifi_scan(w);}
-    else if(!strcmp(id,"page-next"))u->network_page++;
-    else if(!strcmp(id,"page-prev"))u->network_page--;
+    }else if(!strcmp(id,"scan")){ui_reset_scroll(d,"nearby");wifi_scan(w);}
     else if(!strcmp(id,"join")||!strcmp(id,"join-key")){wifi_join(w);d->home.option=0;}
     else if(!strcmp(id,"ssid"))u->editing=0;
     else if(!strcmp(id,"password"))u->editing=1;
@@ -383,6 +395,9 @@ int desk_ui_action(Desk *d,const char *id,char *err){
         else{ui_page(d,u->battery_from);d->home.option=u->battery_focus;}
         return desk_render(d,err);
     }
+    if(u->page==UI_NOTICES&&!strcmp(id,"inbox-open"))return inbox_jump(d,u,err);
+    if(u->page==UI_GRID)return grid_action(d,u,id,err);
+    if(!strcmp(id,"edit-grid")&&u->page==UI_CONTROL)return grid_open(d,-1,err);
     if(!strcmp(id,"power")&&(u->page<=UI_STREAM||u->page==UI_CONTROL)){
         uint64_t now=desk_millis();
         if(prev==3&&now-u->armed>=250&&now-u->armed<6000){
@@ -391,7 +406,15 @@ int desk_ui_action(Desk *d,const char *id,char *err){
         }else{u->confirm=3;u->armed=now;}
         return desk_render(d,err);
     }
-    if((u->page==UI_CONTROL||u->page==UI_NOTICES)&&center_action(d,u,id))return desk_render(d,err);
+    if((u->page==UI_CONTROL||u->page==UI_NOTICES)&&center_action(d,u,id,prev))return desk_render(d,err);
+    if((u->page==UI_DISPLAY||u->page==UI_CONTROL)&&!strcmp(id,"skin-open")){u->skin_from=u->page;ui_page(d,UI_SKIN);return desk_render(d,err);}
+    if(u->page==UI_SKIN){
+        if(!strcmp(id,"back")){ui_page(d,u->skin_from);return desk_render(d,err);}
+        int confirmation=!strcmp(id,"skin-reset")?5:!strcmp(id,"skin-remove")?6:0;
+        if(confirmation&&(prev!=confirmation||desk_millis()-u->armed>=4800)){
+            u->confirm=confirmation;u->armed=desk_millis();return desk_render(d,err);
+        }
+    }
     if(u->page==UI_SLEEP_WINDOW)return ui_sleep_action(d,u,id,err);
     if(u->page==UI_SAVER&&(!strcmp(id,"sleep-window")||!strcmp(id,"sleep-mode-2"))){
         const cJSON *policy=dj_get(d->settings,"idlePolicy");
@@ -401,11 +424,11 @@ int desk_ui_action(Desk *d,const char *id,char *err){
     }
     if(u->page==UI_ZONES){ui_zone_action(d,u,id,err);return desk_render(d,err);}
     if(!strcmp(id,"zone-open")&&(u->page==UI_DESKTOP||u->page==UI_GUIDE)){
-        u->zone_from=u->page;u->region=u->zone_page=0;
+        u->zone_from=u->page;u->region=0;u->zone_focus=0;
         const DeskZone *active=desk_zone_find(dj_str(d->settings,"timeZone","UTC"));
         for(int g=0;g<desk_zone_group_count();g++){
             int index=0;while(index<desk_zone_count(g)&&desk_zone_item(g,index)!=active)index++;
-            if(index<desk_zone_count(g)){u->region=g;u->zone_page=index/ZONE_PAGE_SIZE;break;}
+            if(index<desk_zone_count(g)){u->region=g;u->zone_focus=index;break;}
         }
         ui_page(d,UI_ZONES);return desk_render(d,err);
     }
@@ -437,7 +460,8 @@ int desk_ui_action(Desk *d,const char *id,char *err){
     }else{
         cJSON *next=dj_clone(d->settings),*idle=dj_get(next,"idleClock"),*mirror=dj_get(next,"secondaryDisplay");
         int n=clamp(id[strlen(id)-1]-'0',0,2),step=strstr(id,"-minus")?-1:1;
-        if(!strncmp(id,"brightness-",11))ui_change(next,"brightness",50,5*step,5,100);
+        if(u->page==UI_SKIN&&!strncmp(id,"skin-",5))ui_skin_change(next,id,n,step);
+        else if(!strncmp(id,"brightness-",11))ui_change(next,"brightness",50,5*step,5,100);
         else if(!strncmp(id,"speakerVolume-",14))ui_change(next,"speakerVolume",d->home.volume<0?50:d->home.volume,5*step,0,100);
         else if(!strncmp(id,"idleLevel-",10))ui_change(idle,"brightness",8,step,1,30);
         else if(!strncmp(id,"idleSeconds-",12))ui_change(idle,"idleSeconds",300,30*step,15,86400);

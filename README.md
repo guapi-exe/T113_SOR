@@ -7,7 +7,7 @@ DSC 实体屏的板端工程。当前设备版本为 `0.9.2-preview.1`，面板�
 | 目录 | 内容 |
 | --- | --- |
 | [device](t113-desk/device/README.md) | 原生运行时、LVGL 渲染、G2D、GT928 触控、滚轮、IMU、网络、本地 API 及更新助手 |
-| [cards](t113-desk/cards) | Lua 卡片，包括时钟、日历、天气、性能、便签、AI 用量、打印机、音乐和游戏库 |
+| [cards](t113-desk/cards) | 13 张内置卡片：时钟、日历、天气、设备状态、电脑性能、便签、AI 用量、3D 打印机、音乐、GitHub、服务器、智能家居和动态卡片 |
 | [streaming/receiver](t113-desk/tools/streaming/receiver) | USB / Wi-Fi 副屏接收、Cedar 视频解码、画面合成和输入回传 |
 | [streaming/bulk](t113-desk/tools/streaming/bulk) | USB FunctionFS 与 Bulk 通道工具 |
 | [device/boot](t113-desk/device/boot) · [bsp](bsp) | U-Boot 显示阶段、桥接芯片、板级配置、内核补丁和 TF 恢复代码 |

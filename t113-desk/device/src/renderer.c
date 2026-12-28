@@ -7,6 +7,7 @@
 #include "desk_clock.h"
 #include "home_layout.h"
 #include "motion_timing.h"
+#include "expand_motion.h"
 #include "touch_motion.h"
 #include "lvgl.h"
 #include "desk_icons.h"
@@ -26,7 +27,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
-typedef enum {STILL, PAGE, SHEET, SELECTION, DETAIL, AMBIENT, RESUME, SNAP, CONTENT} MotionKind;
 typedef struct {
     char card[96];
     int focus,panel,dock,option,display,rotation,notice,touch;
@@ -59,12 +59,13 @@ typedef struct {
     int carousel,last_carousel,direction;
     int effect,last_effect,opening,last_opening,last_tab_dx,last_grid_direction;
     DeskLayerRect old_center,new_center,anchor,dock,last_anchor;
+    double soft_phase,soft_from;
     uint64_t compose_max,compose_total;
     uint64_t lead_gap;
     uint64_t lead_next,feedback_ms,last_feedback_ms,last_detail_frame;
     unsigned finished,interrupted,failures;
     uint64_t start,last,next,prepared,gap,last_gap,last_duration,last_prepare,paint_begin,setup_done,build_ms,paint_ms,setup_ms;
-    ViewState view;
+    ViewState view,expand_origin;
 } Motion;
 typedef struct {unsigned first,count;lv_obj_t *parent;} WidgetSpan;
 typedef struct {
@@ -117,13 +118,14 @@ typedef struct IconImage {
 } IconImage;
 #include "spark_motion.h"
 enum { SPARK_SLOTS=12 };
-typedef enum { PLOT_NONE, PLOT_LINE, PLOT_METER, PLOT_BARS } PlotKind;
+typedef enum { PLOT_NONE, PLOT_LINE, PLOT_METER, PLOT_BARS, PLOT_RING } PlotKind;
 /* A draggable slider and a live audio waveform already follow an input
  * clock. Do not animate over the top of a touch report or a beat. */
 static PlotKind plot_kind(const cJSON *n){
     const char *type=dj_str(n,"type","");
     if(!strcmp(type,"sparkline"))return PLOT_LINE;
-    if(!strcmp(type,"progress")&&!dj_get(n,"knobRadius"))return PLOT_METER;
+    if(!strcmp(type,"progress")&&!dj_get(n,"knobRadius"))
+        return !strcmp(dj_str(n,"variant",""),"ring") ? PLOT_RING : PLOT_METER;
     if(!strcmp(type,"bars")&&!dj_bool(n,"centered",0)&&cJSON_GetArraySize(dj_get(n,"values"))<=SPARK_LIVE)return PLOT_BARS;
     return PLOT_NONE;
 }
@@ -147,13 +149,31 @@ typedef struct DigitRoll DigitRoll;
 typedef struct {
     DigitRoll *slots[DIGIT_LIMIT];
     int count;
-    uint64_t next;
+    uint64_t start,next;
 } DigitBank;
+#include "scroll_timing.inc"
+/* Small decoded card backdrops are shared by LVGL objects, including cards
+ * temporarily parked for swipe reversals. Never evict a live object's pixels. */
+enum { PHOTO_SLOTS=16, PHOTO_LIMIT=2304*1024 };
+typedef struct {
+    uint16_t *pixels,*cols;
+    int w,h,wide,tall,radius,refs;
+    size_t bytes;uint64_t last_use;
+    char key[128];
+} CardPhoto;
+
+#include "glyph_fallback.inc"
 typedef struct Renderer {
+    LaneTiming lane_timing;
+    CardPhoto photos[PHOTO_SLOTS];unsigned photo_decodes;
+    uint16_t *wall_pixels,wall_x[4096];
+    char wall_key[128];int wall_w,wall_h,wall_width;
+    unsigned wall_decodes;int motion_style;
     DigitBank digits;
     SparkBank plots;
     IconImage *icons;
-    lv_obj_t *terminal_drawer;
+    lv_obj_t *terminal_drawer,*lane,*lane_bar;
+    int lane_flat;
     lv_disp_draw_buf_t draw;lv_disp_drv_t driver;lv_disp_t *display;
     lv_color_t *strip;uint16_t *pixels;
     uint16_t *shadow;
@@ -168,6 +188,7 @@ typedef struct Renderer {
     unsigned refinements;
     int staging,queued,boot_pending;
     int data_refresh_pending;
+    uint64_t data_hold;
     uint64_t queued_ready_at;
     double pending_drag;
     ViewState queued_view;
@@ -183,10 +204,17 @@ typedef struct Renderer {
     int touch_navigation;
     uint64_t selector_start,selector_next,selector_last,selector_gap,selector_last_gap,selector_max_work;
     unsigned selector_frames,selector_last_frames,selector_completed;
-    unsigned ui_vsync_frames;
+    unsigned ui_vsync_frames,ui_pending,ui_presents,ui_saved;
     lv_obj_t *pet_root,*pet_gif,*pet_label;const lv_img_dsc_t *pet_source;
+    struct {
+        lv_obj_t *layer;
+        uint64_t started, next;
+        double x,y;
+        int level,from,leaving;
+    } cue;
     lv_obj_t *toast,*toast_progress;
     uint64_t toast_next;
+    unsigned toast_id;
     uint64_t last_poll;int active,pet_visible,pet_playing;char pet_layout[100],pet_text[193];
     cJSON *previous_scene;
     lv_obj_t *home_deck;
@@ -201,6 +229,9 @@ typedef struct Renderer {
      * every supported size stable for their entire lifetime. The glyph cache
      * remains bounded by lv_freetype_init(). */
     lv_ft_info_t fonts[249];int freetype;
+#ifdef DSC_FT_FALLBACK
+    DeskGlyphs glyphs;DeskFace faces[249];
+#endif
 #endif
 #ifdef __linux__
     int fb;uint8_t *map;size_t map_size,stride,offset;
@@ -381,12 +412,17 @@ static const lv_font_t *font_for(Desk *d,Renderer *r,int size,const char *text){
 #if LV_USE_FREETYPE
     if(r->freetype){
         lv_ft_info_t *font=&r->fonts[size-8];
+        if(!font->font){
+            font->name=d->font_path;
+            font->weight=(uint16_t)size;
+            font->style=FT_FONT_STYLE_NORMAL;
+            if(!lv_ft_font_init(font))memset(font,0,sizeof(*font));
+        }
+#ifdef DSC_FT_FALLBACK
+        if(font->font)return glyph_view(&r->faces[size-8],&r->glyphs,font->font,(unsigned)size);
+#else
         if(font->font)return font->font;
-        font->name=d->font_path;
-        font->weight=(uint16_t)size;
-        font->style=FT_FONT_STYLE_NORMAL;
-        if(lv_ft_font_init(font))return font->font;
-        memset(font,0,sizeof(*font));
+#endif
     }
 #else
     (void)d;(void)r;
@@ -507,6 +543,15 @@ static ViewState current_view(Desk *d){
         }
         v.control=v.section+1;
     }
+    if(v.focus&&!v.panel&&(!strcmp(v.card,"servers")||!strcmp(v.card,"smart-home")||!strcmp(v.card,"github"))){
+        const DeskCard *card=desk_find(d,v.card);
+        const cJSON *actions=dj_get(d->frame,"actions");
+        for(const cJSON *a=actions?actions->child:NULL;a;a=a->next){
+            if(cJSON_IsTrue(dj_get(a,"tabSelected")))break;
+            if(cJSON_IsFalse(dj_get(a,"tabSelected")))v.section++;
+        }
+        v.control=(int)(control_hash(card?card->state:NULL)&0x7fffffff);
+    }
     if(v.focus&&!v.panel&&!strcmp(v.card,"printers")){
         DeskCard *card=desk_find(d,v.card);
         const cJSON *state=card?card->state:NULL;
@@ -558,15 +603,37 @@ static MotionKind changed_view(ViewState a,ViewState b){
     if(a.dock!=b.dock||a.option!=b.option||a.control!=b.control||(b.focus&&a.revision!=b.revision))return SELECTION;
     return STILL;
 }
-static void reveal_rows(Renderer *r,int limit){
+static void reveal_frame(Renderer *r,double phase){
 #ifdef __linux__
     Motion *m=&r->motion;
+    if(m->effect==DESK_LAYER_EXPAND){
+        /* fbdev has no independent scale plane. Wipe from/to the physical
+         * tile bounds; each scanout pixel is copied once per flight. */
+        double progress=m->soft_from+(1-m->soft_from)*phase;
+        DeskLayerRect outer,inner;
+        motion_expand_band(m->anchor,r->physical_width,r->physical_height,
+                           m->soft_phase,progress,m->opening,&outer,&inner);
+        m->soft_phase=progress;
+        for(int y=outer.y;y<outer.y+outer.height;y++){
+            uint8_t *row=r->map+r->offset+(size_t)y*r->stride;
+            const uint16_t *src=r->pixels+(size_t)y*r->physical_width;
+            int left=outer.x,right=left+outer.width;
+            if(y>=inner.y&&y<inner.y+inner.height){
+                if(inner.x>left)memcpy(row+2*left,src+left,(inner.x-left)*2);
+                left=inner.x+inner.width;
+            }
+            if(right>left)memcpy(row+2*left,src+left,(right-left)*2);
+        }
+        return;
+    }
+    int limit=(int)lround((1-(1-phase)*(1-phase)*(1-phase))*r->physical_height);
     for(int y=m->rows;y<limit;y++)memcpy(r->map+r->offset+(size_t)y*r->stride,r->pixels+(size_t)y*r->physical_width,r->physical_width*2);
     m->rows=limit;
 #else
-    (void)r;(void)limit;
+    (void)r;(void)phase;
 #endif
 }
+enum { UI_RING=1, UI_DOCK=2, UI_SELECT=4, UI_TOAST=8, UI_DIGITS=16, UI_PLOT=32, UI_SCROLL=64, UI_CUE=128 };
 #include "grid_focus.h"
 /* Input is in logical display coordinates; G2D crops are in panel coordinates. */
 static int portrait_angle(int a){return a==90||a==270;}
@@ -593,7 +660,7 @@ static void end_motion(Renderer *r,int interrupted){
     if(m->playing||m->lead_playing){desk_g2d_stop(r->g2d);m->playing=m->lead_playing=0;}
     if(m->hw)desk_g2d_thaw(r->g2d);
 #endif
-    if(m->soft)reveal_rows(r,r->physical_height);
+    if(m->soft)reveal_frame(r,1);
     if(interrupted)m->interrupted++;
     else{m->finished++;m->last_steps=m->steps;m->last_gap=m->gap;m->last_duration=m->last-m->start;m->last_kind=m->kind;m->last_feedback_ms=m->feedback_ms;}
     m->hw=m->soft=m->preparing=0;m->kind=STILL;
@@ -867,7 +934,7 @@ int desk_renderer_plot_busy(const Desk *d,uint64_t now){
 int desk_renderer_animating(Desk *d){
     Renderer *r=d->renderer;if(!r)return 0;
     for(int i=0;i<12;i++)if(r->selectors[i].object&&r->selectors[i].running)return 1;
-    return r->motion.kind!=STILL||r->motion.dragging||r->dock.running||r->ring.running;
+    return d->scroll.dirty||d->scroll.coasting||d->home.gesture==DESK_DRAG_SCROLL||r->motion.kind!=STILL||r->motion.dragging||r->dock.running||r->ring.running;
 }
 int desk_renderer_defer_data(Desk *d){
     Renderer *r=d->renderer;if(!r||!desk_renderer_animating(d))return 0;
@@ -878,7 +945,7 @@ int desk_renderer_defer_data(Desk *d){
 static void dock_target(Desk *d,Renderer *r,lv_obj_t *obj,const cJSON *n){
     DockMotion *m=&r->dock;double target=dj_num(n,"x",0)*r->scale_x;
     double opacity=255*fmax(0,fmin(1,dj_num(n,"opacity",1)));
-    if(!m->object||d->headless||!r->active||!r->g2d){
+    if(!m->object||d->headless||!r->active||!r->g2d||r->motion_style==2){
         m->object=obj;m->x=m->target=target;m->width=m->target_width=dj_num(n,"width",1)*r->scale_x;
         m->opacity=m->target_opacity=opacity;m->velocity=0;m->running=0;
         lv_obj_set_x(obj,(lv_coord_t)lround(target));lv_obj_set_width(obj,(lv_coord_t)lround(m->width));
@@ -895,7 +962,7 @@ static void advance_dock(Renderer *r,uint64_t now,uint64_t sample){
     DockMotion *m=&r->dock;if(!m->running||!m->object||now<m->next)return;
     if(sample<=m->updated)return;
     if(m->frames&&sample-m->updated>m->max_idle)m->max_idle=sample-m->updated;
-    double dt=motion_dt(sample,m->updated),omega=44.,decay=exp(-omega*dt);
+    double dt=motion_dt(sample,m->updated),omega=r->motion_style?58.:44.,decay=exp(-omega*dt);
     double distance=m->x-m->target,velocity=m->velocity+omega*distance;
     m->x=m->target+(distance+velocity*dt)*decay;m->velocity=(m->velocity-omega*velocity*dt)*decay;
     double mix=1-exp(-35*dt);
@@ -904,7 +971,7 @@ static void advance_dock(Renderer *r,uint64_t now,uint64_t sample){
     if(done){m->x=m->target;m->width=m->target_width;m->opacity=m->target_opacity;m->velocity=0;}
     lv_disp_set_default(r->display);lv_obj_set_x(m->object,(lv_coord_t)lround(m->x));
     lv_obj_set_width(m->object,(lv_coord_t)lround(m->width));lv_obj_set_style_bg_opa(m->object,(lv_opa_t)lround(m->opacity),0);
-    lv_refr_now(r->display);
+    r->ui_pending|=UI_DOCK;
     uint64_t finished=desk_millis();if(m->frames&&finished-m->last_frame>m->max_gap)m->max_gap=finished-m->last_frame;
     if(finished-now>m->max_work)m->max_work=finished-now;
     m->last_frame=finished;m->updated=sample;m->frames++;
@@ -937,7 +1004,7 @@ static void outgoing_feedback(Renderer *r){
 /* Keep lossless native pixels of recently visited pages. Cards update from
  * live state once navigation settles; the cache never touches storage. */
 static int cacheable(ViewState v){
-    return !v.notice&&v.display==DESK_DISPLAY_ACTIVE&&!v.dock&&!v.panel&&strcmp(v.card,"@settings")&&strcmp(v.card,"@terminal");
+    return !(v.focus&&(!strcmp(v.card,"servers")||!strcmp(v.card,"smart-home")||!strcmp(v.card,"github")||!strcmp(v.card,"printers")))&&!v.notice&&v.display==DESK_DISPLAY_ACTIVE&&!v.dock&&!v.panel&&strcmp(v.card,"@settings")&&strcmp(v.card,"@terminal");
 }
 static int same_page(ViewState a,ViewState b){
     return a.rotation==b.rotation&&a.notice==b.notice&&a.focus==b.focus&&a.control==b.control&&a.subpage==b.subpage
@@ -1048,7 +1115,7 @@ static void unpack_raster(Renderer *r,const RasterPage *page){
     }
 }
 static void save_raster(Renderer *r,ViewState v,uint64_t now){
-    if(r->toast||r->plots.running||r->digits.count)return;
+    if(r->lane||r->toast||r->plots.running||r->digits.count)return;
     if(!r->shadow||r->pending_native||r->pet_visible||r->dock.running||r->ring.running||!cacheable(v))return;
     RasterPage *slot=find_raster(r,v);
     if(slot&&slot->widget_generation==r->widget_generation){
@@ -1238,6 +1305,10 @@ static int prepare_motion(Desk *d,Renderer *r){
      * selected tiles. Commit a moving outline before freezing a page. */
     int grid_step=kind==SELECTION&&!strncmp(now.card,"@grid:",6)&&
         !now.panel&&!old.panel&&!now.dock&&!old.dock&&old.control!=now.control;
+    if(r->motion_style==2&&!m->dragging&&!m->drag_lead){
+        if(r->pending_native){r->pending_native=0;r->refine_due=0;r->force_native=1;}
+        grid_focus_settle(r);grid_focus_target(r,d->frame,now.rotation,0);return 0;
+    }
     int slide=grid_step&&now.control&&r->active&&!d->headless&&!m->dragging;
     if(kind!=STILL&&!slide)grid_focus_settle(r);
     grid_focus_target(r,d->frame,now.rotation,slide);
@@ -1252,37 +1323,42 @@ static int prepare_motion(Desk *d,Renderer *r){
     if(m->drag_lead&&kind!=PAGE)desk_renderer_interrupt(d);
     if(!kind&&m->dragging&&m->released)desk_renderer_home_drag(d,0);
     if(!kind||!d->home.enabled||!r->active||d->headless)return 0;
+    double resume_phase=0;
+    if(m->soft&&m->effect==DESK_LAYER_EXPAND&&kind==DETAIL&&now.focus!=old.focus&&
+       now.rotation==old.rotation&&!strcmp(m->expand_origin.card,now.card)){
+        resume_phase=1-m->soft_phase;m->soft=0;
+    }
     end_motion(r,1);
+    m->soft_from=resume_phase;m->soft_phase=0;
     m->prepared=desk_millis();m->x=m->y=0;m->w=r->physical_width;m->h=r->physical_height;m->dx=m->dy=m->from_x=m->from_y=0;m->feedback_seen=m->cache_hit=0;m->feedback_ms=m->lead_gap=m->lead_frames=0;
     int repeat=r->last_navigation&&m->prepared-r->last_navigation<320;
-    m->duration=kind==SELECTION?120:kind==CONTENT?(repeat?180:220):kind==SHEET?(now.panel?220:170):kind==PAGE?(repeat?180:240):200;
+    m->duration=motion_base_ms(kind,repeat,kind==SHEET?!!now.panel:!!now.focus);
     if(kind==SHEET&&!now.panel&&d->home.pressed&&d->home.gesture==4)m->duration=64;
     m->effect=0;m->opening=0;m->grid_turn=0;m->release_speed=0;
-#ifdef DESK_WITH_G2D
-    if(r->g2d&&r->shadow&&old.rotation==now.rotation&&old.display==DESK_DISPLAY_ACTIVE&&now.display==DESK_DISPLAY_ACTIVE){
-        if(kind==SHEET&&(!old.panel||!now.panel)){
+    if(old.rotation==now.rotation&&old.display==DESK_DISPLAY_ACTIVE&&now.display==DESK_DISPLAY_ACTIVE){
+        if(r->g2d&&r->shadow&&kind==SHEET&&(!old.panel||!now.panel)){
             m->effect=DESK_LAYER_POPOVER;m->opening=now.panel!=0;
-        }else if(kind==CONTENT){
+        }else if(r->g2d&&r->shadow&&kind==CONTENT){
             m->effect=DESK_LAYER_CONTENT;m->opening=1;
-        }else if(kind==DETAIL&&old.focus!=now.focus){
+        }else if((!r->g2d||r->shadow)&&kind==DETAIL&&old.focus!=now.focus){
             const char *home=now.focus?old.card:now.card,*detail=now.focus?now.card:old.card;
             int matched=!strcmp(home,detail);
             if(matched)m->anchor=home_detail_anchor(!strcmp(detail,"system"),now.rotation,r->physical_width,r->physical_height);
             else if(!strncmp(home,"@grid:",6))matched=desk_grid_anchor(d,detail,atoi(home+6),now.rotation,&m->anchor);
             if(matched){
+                m->expand_origin=old;
                 m->effect=DESK_LAYER_EXPAND;m->opening=now.focus;
                 m->duration=now.focus?DSC_OPEN_MS:DSC_CLOSE_MS;
             }
         }
     }
-#endif
     int settings_route=!strcmp(now.card,"@settings")||!strcmp(old.card,"@settings");
     if(kind==DETAIL&&old.rotation==now.rotation&&settings_route&&old.focus!=now.focus){
         /* Enter/leave system pages with the same directional slide as tabs. */
         m->effect=DESK_LAYER_TABS;
         int travel=(now.focus?-1:1)*horizontal_sign(now.rotation)*r->width/80;
         if(portrait_angle(now.rotation))m->dy=travel;else m->dx=travel;
-        m->duration=245;
+        m->duration=motion_system_ms(0,repeat,now.focus);
     }
     m->carousel=kind==PAGE&&strncmp(now.card,"@grid:",6)&&strncmp(old.card,"@grid:",6)&&now.rotation==old.rotation&&!portrait_angle(now.rotation);
     m->direction=(d->home.direction<0?-1:1)*horizontal_sign(now.rotation);
@@ -1310,7 +1386,7 @@ static int prepare_motion(Desk *d,Renderer *r){
         if(settings_route&&route){
             if(now.section>=4||old.section>=4)top=0;
             m->effect=DESK_LAYER_TABS;
-            m->duration=repeat?195:245;
+            m->duration=motion_system_ms(1,repeat,route>0);
         }
         motion_band(r,m,now.rotation,top,bottom);
         if(route){
@@ -1536,9 +1612,12 @@ static void ready_motion(Renderer *r,int prepared){
         m->duration=(int)lround(228*sqrt((double)remaining/r->width));
         if(m->duration<32)m->duration=32;
     }
+    /* Do not retime a trajectory that is already on the display mixer. */
+    m->duration=motion_adjust_ms(m->duration,r->motion_style,m->drag_lead_duration||m->kind==RESUME);
+    if(m->soft&&m->effect==DESK_LAYER_EXPAND)m->duration=(int)fmax(1,lround((1-m->soft_from)*m->duration));
     unsigned failures=r->present_failures;
     present_staged(r);r->rebase=NULL;
-    if(m->effect==DESK_LAYER_GRID&&r->present_failures!=failures){end_motion(r,1);return;}
+    if((m->effect==DESK_LAYER_GRID||m->effect==DESK_LAYER_EXPAND)&&r->present_failures!=failures){end_motion(r,1);return;}
     m->preparing=0;m->from_x=m->lead_x;m->from_y=m->lead_y;
     m->start=m->last=desk_millis();m->next=m->start;
     if(m->kind==CONTENT){
@@ -1566,6 +1645,15 @@ static void advance_motion(Renderer *r,uint64_t now){
         if(timing.effect==DESK_LAYER_EXPAND){
             m->last_anchor=m->anchor;
             m->last_detail_frame=timing.first_change>=m->prepared?timing.first_change-m->prepared:0;
+            if(timing.opening!=m->opening&&desk_g2d_rebase_expand(r->g2d,&r->pixels)){
+                /* Widgets/shadow still describe the abandoned destination.
+                 * Keep the returned front visible through one complete redraw
+                 * of the latest queued scene; never cache the stale shadow. */
+                m->playing=0;m->valid=0;
+                r->pending_native=0;r->refine_due=r->cache_due=0;
+                r->restored=r->rebase=NULL;r->snapshot_matches_widgets=0;
+                r->force_native=r->staging=1;
+            }
         }
         m->last_grid_direction=timing.effect==DESK_LAYER_GRID&&m->kind==PAGE?
             m->direction*horizontal_sign(m->view.rotation):0;
@@ -1578,7 +1666,7 @@ static void advance_motion(Renderer *r,uint64_t now){
 #endif
     uint64_t elapsed=now-m->start,gap=now-m->last;if(gap>m->gap)m->gap=gap;
     double t=fmin(1.0,(double)elapsed/m->duration),eased=1.0-(1.0-t)*(1.0-t)*(1.0-t);
-    if(m->soft)reveal_rows(r,(int)lround(eased*r->physical_height));
+    if(m->soft)reveal_frame(r,t);
 #ifdef DESK_WITH_G2D
     if(m->hw&&t<1&&!desk_g2d_overlay(r->g2d,m->x,m->y,m->w,m->h,
         (int)lround(m->from_x+(m->dx-m->from_x)*eased),(int)lround(m->from_y+(m->dy-m->from_y)*eased),(m->kind==SNAP?255:(unsigned)lround(255*(1-eased))))){
@@ -1594,25 +1682,31 @@ static void notification_overlay(Desk *d,Renderer *r,uint64_t now){
     const unsigned duration=4800,slide=210;
     int visible=r->active&&!dj_bool(d->frame,"center",0)&&!dj_bool(d->settings,"quietNotifications",0)&&d->display.state==DESK_DISPLAY_ACTIVE&&!d->clock_notice_visible&&
         !strcmp(dj_str(d->settings,"mode","cards"),"cards");
-    if(!visible||!d->notice_count||(d->notice_start&&now-d->notice_start>=duration)){
-        if(r->toast){lv_obj_del(r->toast);r->toast=NULL;r->toast_progress=NULL;}
-        if(d->notice_start&&(!visible||now-d->notice_start>=duration)){
-            d->notice_start=0;d->notice_head=(d->notice_head+1)%16;d->notice_count--;
-        }
-        return;
+    /* Keep the inbox even if a popup is cancelled, or was queued while
+     * another surface owned the screen. Do not replay a burst on wake. */
+    while(d->notice_count){
+        DeskNotice *front=&d->notices[d->notice_head];
+        if(d->notice_start){if(visible&&now-d->notice_start<duration)break;}
+        else if(now<front->received||now-front->received<30000)break;
+        d->notice_start=0;d->notice_head=(d->notice_head+1)%16;d->notice_count--;
     }
-    if(r->motion.kind!=STILL||r->pending_native||r->queued||now<r->toast_next)return;
+    if(r->toast&&(!visible||!d->notice_count||r->toast_id!=d->notices[d->notice_head].id)){
+        lv_obj_del(r->toast);r->toast=NULL;r->toast_progress=NULL;r->toast_next=0;r->ui_pending|=UI_TOAST;
+    }
+    if(!visible||!d->notice_count||r->motion.kind!=STILL||r->pending_native||r->queued||now<r->toast_next)return;
+    if(!r->toast&&(d->home.pressed||d->scroll.coasting))return;
     double scale=fmin(r->width/1024.,r->height/768.);
     int w=coordinate(348*scale),pad=coordinate(16*scale);
     if(!r->toast){
         int light=!strcmp(dj_str(d->settings,"theme","dark"),"light");
+        r->toast_id=d->notices[d->notice_head].id;
         r->toast=rectangle(lv_disp_get_layer_top(r->display),-w,coordinate(80*scale),w,coordinate(92*scale),color(light?"#F6F6F7":"#27272A"),coordinate(13*scale),255);
         lv_obj_clear_flag(r->toast,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_border_width(r->toast,1,0);lv_obj_set_style_border_color(r->toast,color(light?"#D3D3D7":"#49494E"),0);
         for(int i=0;i<2;i++){
             lv_obj_t *label=lv_label_create(r->toast);
             const char *s=i?d->notices[d->notice_head].message:d->notices[d->notice_head].title;
-            lv_obj_set_pos(label,pad,coordinate((i?43:11)*scale));lv_obj_set_width(label,w-2*pad);
+            lv_obj_set_pos(label,pad,coordinate((i?43:11)*scale));lv_obj_set_size(label,w-2*pad,coordinate((i?27:32)*scale));
             lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
             lv_obj_set_style_text_font(label,font_for(d,r,coordinate((i?16:21)*scale),s),0);
             lv_obj_set_style_text_color(label,color(i?(light?"#54545B":"#BCBCC3"):(light?"#161619":"#FAFAFB")),0);
@@ -1626,27 +1720,66 @@ static void notification_overlay(Desk *d,Renderer *r,uint64_t now){
         }
     }
     unsigned age=(unsigned)(now-d->notice_start);
-    double t=age<slide?(double)age/slide:age>duration-slide?(double)(duration-age)/slide:1;
+    int reduced=!strcmp(dj_str(dj_get(d->settings,"appearance"),"motion",""),"reduced");
+    double t=reduced?1:age<slide?(double)age/slide:age>duration-slide?(double)(duration-age)/slide:1;
     double ease=1-(1-t)*(1-t)*(1-t);
     lv_obj_set_x(r->toast,coordinate(-w+(w+30*scale)*ease));
     lv_obj_set_width(r->toast_progress,coordinate((w-2*pad)*(1-(double)age/duration)));
     r->toast_next=motion_next(d->notice_start,now);
-    if(t<1)lv_refr_now(r->display);
+    r->ui_pending|=UI_TOAST;
 }
 #include "digit_roll.h"
+static void resume_data_motion(Renderer *r,uint64_t now);
 static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int synced);
+/* Keep one display transaction per UI tick, including the final sample. The
+ * hardware overlay worker owns page motion; never flush through its snapshot. */
+#include "scroll_render.inc"
+#include "touch_cue.inc"
+static void ui_present(Renderer *r,uint64_t now){
+    unsigned dirty=r->ui_pending;
+    if(!dirty)return;
+    r->ui_pending=0;r->ui_presents++;
+    for(unsigned extras=dirty&(dirty-1);extras;extras&=extras-1)r->ui_saved++;
+    lv_refr_now(r->display);
+    uint64_t cost=desk_millis()-now;
+    if((dirty&UI_RING)&&cost>r->ring.work)r->ring.work=cost;
+    if((dirty&UI_SELECT)&&cost>r->selector_max_work)r->selector_max_work=cost;
+    if(dirty&UI_DOCK){
+        if(cost>r->dock.max_work)r->dock.max_work=cost;
+        if(!r->dock.running)r->dock.last_work=r->dock.max_work;
+    }
+    if(dirty&UI_PLOT){
+        if(cost>r->plots.work)r->plots.work=cost;
+        if(!r->plots.running)r->plots.last_work=r->plots.work;
+    }
+}
+/* The fallback select loop normally sleeps 10 ms. Shorten only the
+ * last wait before a data frame, without marking it as navigation. */
+unsigned desk_renderer_wait_ms(const Desk *d,unsigned ceiling){
+    const Renderer *r=d->renderer;
+    if(r&&r->active&&(d->scroll.dirty||d->scroll.coasting))return ceiling>3?3:ceiling;
+    if(!r||(!r->digits.count&&!r->plots.running)||!r->active||r->pending_native||r->queued||
+       r->staging||d->home.pressed||d->display.state!=DESK_DISPLAY_ACTIVE)return ceiling;
+    uint64_t now=desk_millis(),due=now+ceiling;
+    if(r->digits.count&&r->digits.next<due)due=r->digits.next;
+    if(r->plots.running&&r->plots.next<due)due=r->plots.next;
+    return due>now?(unsigned)(due-now):1;
+}
 void desk_renderer_poll(Desk *d){
     Renderer *r=d->renderer;if(!r)return;
     uint64_t now=desk_millis();
     advance_drag(r,now);
     advance_motion(r,now);
     now=desk_millis();
+    if(!r->digits.count&&!r->plots.running)r->data_hold=0;
+    else if(d->home.pressed){if(!r->data_hold)r->data_hold=now;}
+    else if(r->data_hold)resume_data_motion(r,now);
     uint64_t sample=now;
     int tick=-1;
 #ifdef DESK_WITH_G2D
     if(r->g2d){
         int glowing=d->clock_notice_visible&&r->active&&!r->rotation&&r->motion.view.notice&&r->motion.kind==STILL&&!r->queued;
-        int local=((r->plots.running||r->digits.count)&&r->active&&!r->pending_native&&d->display.state==DESK_DISPLAY_ACTIVE)||r->ring.running||r->dock.running||selectors_running(r)||glowing||d->notice_start;
+        int local=(r->cue.layer&&r->cue.next!=UINT64_MAX)||d->scroll.dirty||d->scroll.coasting||((r->plots.running||r->digits.count)&&r->active&&!r->pending_native&&d->display.state==DESK_DISPLAY_ACTIVE)||r->ring.running||r->dock.running||selectors_running(r)||glowing||d->notice_start;
         if(!r->motion.dragging&&r->motion.kind==STILL)
             tick=desk_g2d_ui_tick(r->g2d,local,now,&sample);
         if(!glowing||tick)desk_g2d_ripple(r->g2d,glowing,d->clock_notice_started,r->shadow,(uint64_t)r->full_frames+r->partial_frames);
@@ -1656,17 +1789,28 @@ void desk_renderer_poll(Desk *d){
         r->ui_vsync_frames++;
         r->ring.next=r->dock.next=r->selector_next=r->toast_next=0;
     }
+    uint64_t lane_start=0;
+    unsigned before_rebinds=d->scroll.rebinds;
+    if(!d->scroll.coasting||d->scroll.tracking)r->lane_timing.previous=0;
     if(tick){
+        if(r->active&&!r->pending_native&&!r->queued&&!r->staging&&r->motion.kind==STILL&&
+           d->scroll.live&&(d->scroll.coasting||d->scroll.dirty)){
+            lane_start=desk_micros();
+            if(!desk_scroll_tick(d,now))lane_start=0;
+        }
+        step_cue(r,now);
         advance_grid_focus(r,now,sample);
         advance_dock(r,now,sample);
         advance_selectors(r,now,sample);
     }
     if(r->queued&&r->motion.kind==STILL&&!r->motion.dragging&&now>=r->queued_ready_at&&r->active&&d->frame){
+        ui_present(r,now);
         char error[DESK_ERR];r->queued=0;
         desk_renderer_scene(d,d->frame,error);
         now=desk_millis();
     }
     if(r->pending_drag&&r->motion.kind==STILL&&!r->queued){
+        ui_present(r,now);
         double target=r->pending_drag;r->pending_drag=0;
         if(d->home.pressed&&d->home.gesture==4&&!d->home.panel&&!d->focused)
             desk_renderer_home_drag(d,target);
@@ -1674,23 +1818,24 @@ void desk_renderer_poll(Desk *d){
     lv_disp_set_default(r->display);
     if(tick||!d->notice_start)notification_overlay(d,r,now);
     if(!r->active||strcmp(dj_str(d->settings,"mode","cards"),"cards")||d->display.state==DESK_DISPLAY_OFF){
-        companion_overlay(d,r);r->last_poll=now;return;
+        ui_present(r,now);companion_overlay(d,r);r->last_poll=now;return;
     }
     if(now>r->last_poll){
         uint64_t elapsed=now-r->last_poll;
         lv_tick_inc((uint32_t)(elapsed>1000?1000:elapsed));r->last_poll=now;
     }
+    if(tick&&r->motion.kind==STILL&&!r->motion.dragging&&(r->plots.running||r->digits.count)&&
+       !r->pending_native&&!r->queued&&!r->staging&&!d->home.pressed){
+        int hz=(int)dj_num(d->settings,"fpsLimit",60);
+        if(digit_advance(&r->digits,sample,hz,tick>0,r->motion_style))r->ui_pending|=UI_DIGITS;
+        if(r->plots.running)spark_advance(r,now,sample,hz,tick>0);
+    }
+    ui_present(r,now);
+    if(lane_start)lane_sample(&r->lane_timing,lane_start,before_rebinds!=d->scroll.rebinds,d->scroll.coasting);
     if(desk_renderer_animating(d))return;
     if(r->data_refresh_pending&&!d->home.pressed){
         char error[DESK_ERR];r->data_refresh_pending=0;
         desk_renderer_forget_pages(d);desk_render(d,error);return;
-    }
-    if(tick&&(r->plots.running||r->digits.count)&&!r->pending_native&&!r->queued&&!r->staging&&!d->home.pressed){
-        int hz=(int)dj_num(d->settings,"fpsLimit",60);
-        int changed=digit_advance(&r->digits,sample,hz,tick>0);
-        /* Fold both sets of dirty rectangles into a single LVGL present. */
-        int flushed=r->plots.running&&spark_advance(r,now,sample,hz,tick>0);
-        if(changed&&!flushed)lv_refr_now(r->display);
     }
     if(!r->digits.count&&!r->plots.running&&r->cache_due&&now>=r->cache_due&&!r->pending_native&&!d->home.pressed){
         r->cache_due=0;save_raster(r,r->motion.view,now);
@@ -1733,6 +1878,25 @@ void desk_renderer_poll(Desk *d){
 static void free_line_points(lv_event_t *event);
 #include "dense_plot.h"
 #include "spark_plot.h"
+/* Numeric reels and plots yield to touch. Time under a finger is not a
+ * missed animation deadline: resume each live item at its last phase. A
+ * replacement born during the hold can be paused only since its own birth. */
+static void resume_data_motion(Renderer *r,uint64_t now){
+    uint64_t hold=r->data_hold;r->data_hold=0;
+    if(!hold||now<=hold)return;
+    DigitBank *digits=&r->digits;SparkBank *plots=&r->plots;
+    for(int i=0;i<digits->count;i++){
+        uint64_t *start=&digits->slots[i]->start;
+        if(*start<now)*start=*start<hold?*start+(now-hold):now;
+    }
+    for(int i=0;i<plots->running;i++){
+        uint64_t *start=&plots->slots[i]->start;
+        if(*start<now)*start=*start<hold?*start+(now-hold):now;
+    }
+    if(digits->count){digits->start=now;digits->next=0;}
+    if(plots->running){plots->start=now;plots->next=plots->last=0;}
+}
+
 
 /* LVGL 8 decodes A8 a scanline at a time. Its transform path needs the
  * whole source image. Expand each used SVG mask once, shared by all sizes. */
@@ -1859,6 +2023,8 @@ static void tv_matrix(lv_event_t *e){
     }
 }
 #include "pocket_paint.inc"
+#include "wall_draw.inc"
+#include "card_photo_draw.inc"
 /* Write only the LCD's intersection with this LVGL strip. Reuse each scaled
  * row for consecutive lines; never allocate a panel-sized game framebuffer. */
 static void pocket_draw(lv_event_t *event){
@@ -1890,12 +2056,14 @@ static void pocket_draw(lv_event_t *event){
         }
     }
 }
+#include "avatar.h"
 static void node(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n){
     const char *type=dj_str(n,"type","rect"),*text=dj_str(n,"text","");double scale=fmin(r->scale_x,r->scale_y);int x=coordinate(dj_num(n,"x",0)*r->scale_x),y=coordinate(dj_num(n,"y",0)*r->scale_y),w=coordinate(dj_num(n,"width",r->width/r->scale_x-dj_num(n,"x",0))*r->scale_x),h=coordinate(dj_num(n,"height",40)*r->scale_y);int opacity=(int)(255*fmax(0,fmin(1,dj_num(n,"opacity",1)))),radius=coordinate(dj_num(n,"radius",0)*scale);lv_color_t fg=color(dj_str(n,"color","#E5E7EB")),bg=color(dj_str(n,"background","#263244"));lv_obj_t *obj;int i,count;lv_point_t *points;cJSON *values,*v;double low=0,high=1,sample;
     if(screen==r->terminal_drawer){
         x-=coordinate((DSC_DRAWER_LEFT-14)*r->width/1024.);
         y-=coordinate(DSC_DRAWER_TOP*r->height/768.);
     }else if(screen!=lv_disp_get_scr_act(r->display))y-=lv_obj_get_y(screen);
+    if(!strcmp(type,"avatar")){avatar_create(screen,n,x,y,w,h,opacity);return;}
     if(!strcmp(type,"heatmap")||!strcmp(type,"usage-chart")){dense_create(screen,n,x,y,w,h,scale);return;}
     if(!strcmp(type,"icon")){
         if(!strcmp(dj_str(n,"icon",""),"wx-coast")){
@@ -1930,6 +2098,7 @@ static void node(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n){
     if(!strcmp(type,"rect")){
         if(screen==r->home_deck&&grid_ring_node(n))return;
         obj=rectangle(screen,x,y,w,h,fg,radius,opacity);
+        if(dj_get(n,"cardPhoto"))photo_attach(d,r,obj,n,fg,w,h,radius);
         if(d->pocket&&!strcmp(dj_str(n,"id",""),"pocket-lcd"))lv_obj_add_event_cb(obj,pocket_draw,LV_EVENT_DRAW_MAIN,d);
         if((d->pocket||!strcmp(dj_str(n,"id",""),"home-pocket-pocket-banner"))&&dj_bool(n,"pocketArt",0)){
             pocket_art_select(obj,n);
@@ -1963,6 +2132,7 @@ static void node(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n){
 /* Reuse widgets when only their values change. Validate the entire scene
  * before mutating any widget, so a structural change gets one clean rebuild. */
 static const char *dynamic_field(const cJSON *n){
+    if(dj_get(n,"cardPhoto"))return NULL;
     const char *type=dj_str(n,"type","");
     if(!strcmp(type,"rect")&&(dj_bool(n,"pocketArt",0)||media_node(n)))return "revision";
     if(cJSON_IsNumber(dj_get(n,"terminalRow")))return "terminal-cells";
@@ -2278,6 +2448,7 @@ static void refresh_widgets(Renderer *r,const cJSON *scene){
     else{r->staging=0;r->unchanged_restores++;}
 }
 static void start_new_digits(Renderer *r,uint64_t painted){
+    if(r->digits.count&&!r->digits.next)r->digits.start=painted;
     for(int i=0;i<r->digits.count;i++)if(r->digits.slots[i]->start==UINT64_MAX)r->digits.slots[i]->start=painted;
 }
 static void remember_frame(Renderer *r,const cJSON *scene,uint64_t start){
@@ -2352,10 +2523,9 @@ int desk_renderer_stopwatch(Desk *d,uint64_t elapsed){
     return 1;
 }
 int desk_renderer_slider(Desk *d,const char *bar_id,const char *label_id,double fraction,int percent,char *error){
-    /* Both widgets are in the open sheet. The three Lua card previews underneath
-     * it can keep their normal refresh schedule during pointer motion. */
+    /* Home sheets and the control center update just a track and a caption. */
     Renderer *r=d->renderer;
-    int first=(int)dj_num(d->frame,"sheetStart",-1),bar_slot=-1,label_slot=-1;
+    int first=dj_bool(d->frame,"center",0)?0:(int)dj_num(d->frame,"sheetStart",-1),bar_slot=-1,label_slot=-1;
     cJSON *nodes=dj_get(d->frame,"nodes"),*bar=NULL,*label=NULL;
     uint64_t start=desk_millis();
     char caption[12];
@@ -2373,17 +2543,17 @@ int desk_renderer_slider(Desk *d,const char *bar_id,const char *label_id,double 
     cJSON_SetNumberValue(dj_get(bar,"value"),fraction);
     if(!r)return 1;
     if(!r->active||r->queued||r->rebase||r->pending_native||r->force_native||
-       desk_renderer_animating(d)||r->motion.view.panel!=d->home.panel||!r->groups[4])
+       desk_renderer_animating(d)||r->motion.view.panel!=d->home.panel||bar_slot<0||label_slot<0||bar_slot>=256||label_slot>=256)
         return desk_renderer_scene(d,d->frame,error);
     cJSON *prior=dj_get(r->previous_scene,"nodes");
     cJSON *old_bar=cJSON_GetArrayItem(prior,bar_slot),*old_label=cJSON_GetArrayItem(prior,label_slot);
     if(strcmp(dj_str(old_bar,"id",""),bar_id)||strcmp(dj_str(old_label,"id",""),label_id)||
-       r->spans[bar_slot].parent!=r->groups[4]||r->spans[label_slot].parent!=r->groups[4]||
+       !r->spans[bar_slot].parent||!r->spans[label_slot].parent||
        !cJSON_IsNumber(dj_get(old_bar,"value"))||!cJSON_SetValuestring(dj_get(old_label,"text"),caption))
         return desk_renderer_scene(d,d->frame,error);
     cJSON_SetNumberValue(dj_get(old_bar,"value"),fraction);
-    update_value(d,r,r->groups[4],bar_slot,bar);
-    update_value(d,r,r->groups[4],label_slot,label);
+    update_value(d,r,r->spans[bar_slot].parent,bar_slot,bar);
+    update_value(d,r,r->spans[label_slot].parent,label_slot,label);
     lv_refr_now(r->display);
     r->partial_frames++;r->widget_generation++;
     uint64_t now=desk_millis();
@@ -2398,9 +2568,15 @@ void desk_renderer_terminal_drawer(Desk *d,int offset){
 }
 int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     Renderer *r=(Renderer*)d->renderer;lv_obj_t *screen;cJSON *nodes,*it;int i,rotation,status;uint64_t start=desk_millis();if(!r||!desk_scene_valid(scene,error))return 0;
+    if(r->cue.layer)forget_cue(r);
 #ifdef DESK_WITH_G2D
     if(r->g2d&&!d->clock_notice_visible)desk_g2d_ripple(r->g2d,0,0,NULL,0);
 #endif
+    if(r->motion.soft&&r->motion.effect==DESK_LAYER_EXPAND){
+        ViewState next=current_view(d);
+        if(changed_view(r->motion.view,next)==STILL){r->queued_view=next;r->queued=1;return 1;}
+        r->queued=0;
+    }
     /* Leave the visible blend intact on quick reversals. The logical card and
      * its event handlers already advanced; present only the latest queued view. */
     if(r->active&&d->home.enabled&&(r->motion.playing||(r->queued&&start<r->queued_ready_at))){
@@ -2408,7 +2584,11 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
         if(changed_view(r->queued?r->queued_view:r->motion.view,next)){
             r->coalesced++;
 #ifdef DESK_WITH_G2D
-            desk_g2d_expedite(r->g2d);
+            Motion *m=&r->motion;
+            ViewState target=m->view.focus==next.focus?m->view:m->expand_origin;
+            if(m->effect!=DESK_LAYER_EXPAND||next.rotation!=target.rotation||next.notice||
+               next.display!=DESK_DISPLAY_ACTIVE||strcmp(target.card,next.card)||
+               !desk_g2d_target_expand(r->g2d,next.focus))desk_g2d_expedite(r->g2d);
 #endif
         }
         r->queued_view=next;r->queued=1;return 1;
@@ -2427,12 +2607,17 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
         }
     }
     ViewState prior=r->motion.view;
+    const char *style=dj_str(dj_get(d->settings,"appearance"),"motion","fluid");
+    r->motion_style=!strcmp(style,"reduced")?2:!strcmp(style,"quick")?1:0;
     int prepared=prepare_motion(d,r);
     r->plots.carry_allowed=!prepared&&!d->headless&&r->active&&!r->rebase&&!r->staging&&
         r->previous_scene&&same_page(prior,r->motion.view)&&prior.display==r->motion.view.display;
     if(prepared==2){ready_motion(r,1);return 1;}
     if(!prepared&&r->pending_native)return 1;
-    int canvas_changed=r->force_native;r->force_native=0;
+    const cJSON *lane=d->focused?dj_get(scene,"scroll"):NULL;
+    int recycled=lane&&!prepared&&!r->force_native&&rotation==r->previous_rotation&&status==r->previous_status?
+        lane_recycle(d,r,scene):0;
+    int canvas_changed=r->force_native||r->lane||lane;r->force_native=0;
     if(!canvas_changed&&rotation==r->previous_rotation&&d->focused==r->previous_focus&&status==r->previous_status){
         int changes=sync_home(d,r,scene);
         if(changes>=0){
@@ -2458,13 +2643,22 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     r->scale_x=r->width/dj_num(scene,"width",r->width);r->scale_y=r->height/dj_num(scene,"height",r->height);
     if(r->driver.hor_res!=r->width||r->driver.ver_res!=r->height){r->driver.hor_res=r->width;r->driver.ver_res=r->height;lv_disp_drv_update(r->display,&r->driver);}lv_disp_set_default(r->display);screen=lv_disp_get_scr_act(r->display);clear_saved_decks(r);r->dock.object=NULL;r->dock.running=0;
     r->plots.retain=r->plots.carry_allowed&&!r->staging;
-    lv_obj_clean(screen);r->plots.retain=0;r->home_deck=NULL;memset(r->groups,0,sizeof(r->groups));
+    lv_obj_clean(screen);r->lane=r->lane_bar=NULL;r->plots.retain=0;r->home_deck=NULL;memset(r->groups,0,sizeof(r->groups));
     companion_overlay(d,r);
     lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_style_bg_color(screen,color(dj_str(scene,"background","#111827")),0);lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);nodes=dj_get(scene,"nodes");
     r->terminal_drawer=NULL;
     int drawer_start=d->screen_terminal?(int)dj_num(scene,"terminalDrawerStart",-1):-1;
     int bounds[6],group=0,grouped=d->home.enabled&&!d->focused&&group_ranges(scene,bounds);
+    if(!*desk_wall_id(d->settings)||d->pocket||d->tv||d->display.state!=DESK_DISPLAY_ACTIVE)wall_release(r);
+    if(d->pocket||d->tv||d->display.state!=DESK_DISPLAY_ACTIVE)photo_trim(r,0);
+    if(!grouped&&dj_get(scene,"cardPhoto")){
+        lv_obj_t *layer=lv_obj_create(screen);lv_obj_remove_style_all(layer);
+        lv_obj_clear_flag(layer,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(layer,r->width,r->height);
+        photo_attach(d,r,layer,scene,color(dj_str(scene,"background","#111827")),r->width,r->height,0);
+    }
     if(grouped){
+        wall_attach(d,r,screen,scene);
         for(i=0;i<5;i++){
             r->groups[i]=home_group(r,screen,i,dj_bool(scene,"grid",0));
             if(i==1&&r->shadow)for(int j=0;j<2;j++){
@@ -2474,8 +2668,13 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
         }
         lv_obj_update_layout(screen);r->home_deck=r->groups[1];
     }
+    r->lane_flat=lane_uniform(scene,lane,r->touch_navigation);
+    int begin=(int)dj_num(lane,"nodeStart",-1),end=(int)dj_num(lane,"nodeEnd",-1);
     for(it=nodes?nodes->child:NULL,i=0;it;it=it->next,i++){
         lv_obj_t *parent=screen;
+        if(i==begin)lane_setup(r,screen,lane);
+        if(r->lane&&((i>=begin&&i<end)||(!strcmp(dj_str(it,"motion",""),"action-focus")&&
+           d->home.option>=dj_num(lane,"actionStart",0)&&d->home.option<dj_num(lane,"actionEnd",0))))parent=r->lane;
         if(grouped){while(group<4&&i>=bounds[group+1])group++;parent=r->groups[group];}
         if(i==drawer_start){
             lv_obj_t *drawer=r->terminal_drawer=lv_obj_create(screen);
@@ -2506,6 +2705,9 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
         lv_obj_set_style_text_font(label,font,0);
         lv_obj_set_style_text_color(label,color("#A0B0BC"),0);
         lv_label_set_text(label,status);
+    }
+    if(recycled&&r->lane&&r->lane_flat&&!r->plots.running&&!r->digits.count&&!selectors_running(r)){
+        lv_obj_update_layout(screen);lane_expose(r,recycled,1);d->scroll.recycled++;
     }
     if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(r,scene);
 #ifdef DESK_WITH_G2D
@@ -2542,6 +2744,23 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
 #endif
     cJSON_AddNumberToObject(v,"pageFlipFailures",r->present_failures);
     cJSON_AddNumberToObject(v,"coalescedTransitions",r->coalesced);
+    cJSON_AddNumberToObject(v,"selectionEvents",d->selection_events);
+    cJSON_AddNumberToObject(v,"selectionSaves",d->selection_saves);
+    cJSON_AddNumberToObject(v,"selectionFailures",d->selection_failures);
+#ifdef DSC_FT_FALLBACK
+    cJSON_AddNumberToObject(v,"glyphBitmapBytes",(double)r->glyphs.bytes);
+    cJSON_AddNumberToObject(v,"glyphCacheHits",(double)r->glyphs.hits);
+    cJSON_AddNumberToObject(v,"glyphRequests",(double)r->glyphs.requests);
+#endif
+    cJSON_AddNumberToObject(v,"cardPhotoDecodes",r->photo_decodes);
+    cJSON_AddNumberToObject(v,"cardPhotoBytes",(double)photo_bytes(r));
+    cJSON_AddNumberToObject(v,"wallpaperDecodes",r->wall_decodes);
+    cJSON_AddNumberToObject(v,"wallpaperBytes",r->wall_pixels?r->wall_w*r->wall_h*2:0);
+    lane_report(v,&r->lane_timing);
+    cJSON_AddNumberToObject(v,"scrollShifts",d->scroll.shifts);
+    cJSON_AddNumberToObject(v,"scrollRecycles",d->scroll.recycled);
+    cJSON_AddNumberToObject(v,"scrollRebinds",d->scroll.rebinds);
+    cJSON_AddNumberToObject(v,"scrollOffset",d->scroll.live?d->scroll.visible:0);
     cJSON_AddNumberToObject(v,"damageOnlyRestores",r->damage_repaints);
     cJSON_AddNumberToObject(v,"validatedRestores",r->validated_restores);
     cJSON_AddNumberToObject(v,"retainedDeckHits",r->deck_hits);
@@ -2572,6 +2791,8 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     {unsigned frames=0,failures=0,bytes=0;uint64_t max_work=0;desk_g2d_ripple_stats(r->g2d,&frames,&failures,&bytes,&max_work);cJSON_AddNumberToObject(v,"rippleFrames",frames);cJSON_AddNumberToObject(v,"rippleFailures",failures);cJSON_AddNumberToObject(v,"rippleBytes",bytes);cJSON_AddNumberToObject(v,"rippleMaxWorkMs",(double)max_work);}
 #endif
     cJSON_AddNumberToObject(v,"uiVsyncFrames",r->ui_vsync_frames);
+    cJSON_AddNumberToObject(v,"uiPresents",r->ui_presents);
+    cJSON_AddNumberToObject(v,"uiMerged",r->ui_saved);
     DockMotion *dock=&r->dock;cJSON *dm=cJSON_AddObjectToObject(v,"dockAnimation");
     cJSON_AddBoolToObject(dm,"running",dock->running);cJSON_AddNumberToObject(dm,"x",dock->x);cJSON_AddNumberToObject(dm,"targetX",dock->target);
     cJSON_AddNumberToObject(dm,"opacity",dock->opacity);cJSON_AddNumberToObject(dm,"frames",dock->frames);
@@ -2617,6 +2838,9 @@ void desk_renderer_close(Desk *d){Renderer *r=(Renderer*)d->renderer;int i;if(!r
         lv_img_cache_invalidate_src(entry->pixels);lv_img_buf_free(entry->pixels);free(entry);
     }
 #if LV_USE_FREETYPE
+#ifdef DSC_FT_FALLBACK
+    glyph_close(&r->glyphs);
+#endif
     for(i=0;i<249;i++)if(r->fonts[i].font)lv_ft_font_destroy(r->fonts[i].font);if(r->freetype)lv_freetype_destroy();
 #endif
 #ifdef __linux__
@@ -2625,7 +2849,7 @@ void desk_renderer_close(Desk *d){Renderer *r=(Renderer*)d->renderer;int i;if(!r
 #ifdef DESK_WITH_G2D
     if(r->g2d)desk_g2d_close(r->g2d);else
 #endif
-    {free(r->pixels);}free(r->shadow);free(r->strip);cJSON_Delete(r->previous_scene);free(r);d->renderer=NULL;
+    {free(r->pixels);}photo_trim(r,1);wall_release(r);free(r->shadow);free(r->strip);cJSON_Delete(r->previous_scene);free(r);d->renderer=NULL;
 }
 int desk_renderer_boot_buffered(const Desk *d){
     const Renderer *r=d->renderer;return r&&r->g2d&&r->boot_pending;
@@ -2639,7 +2863,7 @@ int desk_renderer_activate(Desk *d,int active,char *error){Renderer *r=(Renderer
 #ifdef DESK_WITH_G2D
     if(r&&r->g2d&&!desk_g2d_activate(r->g2d,active)){snprintf(error,DESK_ERR,"Unable to transfer the G2D display layer");return 0;}
 #endif
-    if(r){r->ring.visible=r->ring.running=0;r->pending_drag=0;r->dock.running=0;for(int i=0;i<12;i++){r->selectors[i].running=0;r->selectors[i].valid=0;}r->queued=0;r->motion.dragging=r->motion.released=0;if(!active)end_motion(r,1);else if(!r->active)r->motion.resume=1;r->active=active;cJSON_Delete(r->previous_scene);r->previous_scene=NULL;}
+    if(r){forget_cue(r);r->ring.visible=r->ring.running=0;r->pending_drag=0;r->dock.running=0;for(int i=0;i<12;i++){r->selectors[i].running=0;r->selectors[i].valid=0;}r->queued=0;r->motion.dragging=r->motion.released=0;if(!active){end_motion(r,1);wall_release(r);}else if(!r->active)r->motion.resume=1;r->active=active;cJSON_Delete(r->previous_scene);r->previous_scene=NULL;}
     if(!active&&r){desk_renderer_close(d);d->renderer_suspended=1;}
     return 1;
 }

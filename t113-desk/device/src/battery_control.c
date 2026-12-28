@@ -193,6 +193,20 @@ void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample 
         s->charge_limit<BAT_TARGET_MA) {
         backoff(c,b,s,"charger-settings"); return;
     }
+    /* REG02 resets to 2.04 A at power-up or watchdog expiry. A downward
+     * clamp is independent of permission to raise the REG00 input limit.
+     * Recheck cable, part and register before writing; never raise a lower
+     * limit. Any loss of a previously active clamp restarts qualification. */
+    if (s->charge_limit>BAT_TARGET_MA) {
+        uint8_t status;
+        if (!identified(b) || !rd(b,STATUS,&status) || status!=r[STATUS] ||
+            !limit(b,ICHG,r[ICHG],BAT_TARGET_MA/60)) {
+            s->fresh=0; backoff(c,b,s,"charge-limit-io"); return;
+        }
+        r[ICHG]=(uint8_t)((r[ICHG]&0x80)|(BAT_TARGET_MA/60));
+        s->charge_limit=BAT_TARGET_MA;
+        if (c->applied_ma || c->owns_input) { backoff(c,b,s,"recheck"); return; }
+    }
     if (c->inhibit_ramp) { backoff(c,b,s,"energy-guard"); return; }
     if (!l->pack_ma) { backoff(c,b,s,"unverified-pack-or-source"); return; }
     if (s->phase!=2 || s->vbat_mv<3300 || s->vbat_mv>4240) {
@@ -220,12 +234,6 @@ void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample 
     if (!c->watchdog_ms || now-c->watchdog_ms>=10000) {
         if (!watchdog(b)) { backoff(c,b,s,"watchdog-io"); return; }
         c->watchdog_ms=now;
-    }
-    if (s->charge_limit>BAT_TARGET_MA) {
-        if (!limit(b,ICHG,r[ICHG],BAT_TARGET_MA/60)) {
-            s->fresh=0; backoff(c,b,s,"charge-limit-io"); return;
-        }
-        s->charge_limit=BAT_TARGET_MA;
     }
     if (!c->applied_ma) { c->applied_ma=s->input_limit; c->step_ms=now; }
     if ((r[DPM]&16) || s->vbat_mv>=4150) { s->reason="taper"; return; }
@@ -265,8 +273,8 @@ static int charge_mw(const BatSample *s)
 }
 
 /* V2 R74=9.1k to REGN, R75=220k parallel to the pack thermistor.
- * Only report a temperature when the pack type and thermal contact are
- * known. The saturated ends of the TS ADC are not temperatures. */
+ * Conversion estimates the probe, not its contact with the cell. The
+ * saturated ends of the TS ADC are not temperatures. */
 int bat_cell_temperature(unsigned code)
 {
     if (!code || code>=111) return DESK_BATTERY_TEMP_UNKNOWN;
@@ -310,9 +318,10 @@ void bat_observe(BatSample *s,BatGuard *g,uint64_t now,int pd13,int usb,int rail
     s->pd13=pd13; s->usb=usb; s->rail_drop=rail_drop;
     s->requested=requested; s->actual=actual;
     s->source=bat_source(s->fresh,s->power,pd13,usb);
-    s->temp_verified=verified;
-    s->temperature_dc=verified && s->fresh ? bat_cell_temperature(s->reg[TS]) : DESK_BATTERY_TEMP_UNKNOWN;
     s->ntc=ntc_state(s->reg[FAULT]);
+    s->temperature_dc=s->fresh && s->ntc!=BAT_GUARD_NTC_INVALID ?
+        bat_cell_temperature(s->reg[TS]) : DESK_BATTERY_TEMP_UNKNOWN;
+    s->temp_verified=verified && s->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
     /* Read latched and live fault codes separately: ORing two different
      * NTC codes would create a third, unrelated status. */
     int ntc=s->ntc,previous=ntc_state(s->history);
@@ -322,7 +331,8 @@ void bat_observe(BatSample *s,BatGuard *g,uint64_t now,int pd13,int usb,int rail
         .source=s->source,.fresh=s->fresh,.vbat_mv=s->vbat_mv,
         .vbus_mv=s->power?s->vbus_mv:-1,.charging=charging(s),
         .full=s->power && s->phase==3,.charge_ma=charging(s)?s->charge_ma:-1,
-        .temperature_dc=s->temperature_dc,.temp_verified=s->temp_verified,
+        .temperature_dc=s->temp_verified?s->temperature_dc:DESK_BATTERY_TEMP_UNKNOWN,
+        .temp_verified=s->temp_verified,
         .thermal=!!(s->reg[STATUS]&2),.vdpm=s->power && (s->reg[DPM]&64),
         .idpm=s->power && (s->reg[DPM]&32),.ntc=ntc,
         .fault=!!(((s->reg[FAULT]|s->history)&0x78) || (s->reg[DPM]&4) || s->charge_ma>1620),
@@ -364,6 +374,8 @@ DeskBatteryView bat_view(const BatSample *s,uint64_t age)
         v.limit_reason=s->guard.limit_reason;
         v.temp_verified=s->temp_verified && s->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
         v.temperature_dc=s->temperature_dc;
+        v.temp_estimated=!v.temp_verified && s->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
+        if (s->power) { v.input_limit_ma=s->input_limit; v.charge_limit_ma=s->charge_limit; }
         v.percent=s->guard.percent;
     }
     if (s->power) v.input_mv=s->vbus_mv;
@@ -403,6 +415,7 @@ cJSON *bat_snapshot(const BatSample *s,uint64_t age)
         }
         cJSON_AddBoolToObject(out,"temperatureVerified",v.temp_verified);
         if (v.temp_verified) cJSON_AddNumberToObject(out,"batteryTemperatureC",v.temperature_dc/10.0);
+        else if (v.temp_estimated) cJSON_AddNumberToObject(out,"ntcEstimatedC",v.temperature_dc/10.0);
         if (fresh && s->guard.limit_reason) {
             static const char *const ntc[]={"normal","cool","warm","cold","hot","invalid"};
             cJSON_AddStringToObject(out,"ntcStatus",ntc[s->ntc]);

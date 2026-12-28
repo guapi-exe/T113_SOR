@@ -39,6 +39,8 @@ int desk_g2d_play(void *backend,const DeskLayerTransition *transition);
 void desk_g2d_sync_dock(void *backend,const uint16_t *pixels,DeskLayerRect dirty);
 double desk_g2d_tab_phase(void *backend);
 void desk_g2d_expedite(void *backend);
+int desk_g2d_target_expand(void *backend,int opening);
+int desk_g2d_rebase_expand(void *backend,uint16_t **scanout);
 int desk_g2d_finished(void *backend,DeskLayerTiming *timing);
 void desk_g2d_stop(void *backend);
 void desk_g2d_end_lead(void *backend,DeskLayerTiming *timing);

@@ -4,6 +4,7 @@
 #include "desk_printers.h"
 #include "desk_clock.h"
 #include "desk_weather.h"
+#include "desk_links.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -67,8 +68,43 @@ int desk_settings_valid(const cJSON *v,char *error){
     if(dj_get(v,"speakerVolume")&&(!number_range(v,"speakerVolume",0,100)||floor(dj_num(v,"speakerVolume",-1))!=dj_num(v,"speakerVolume",-1)))return fail(error,"Invalid speaker volume");
     if(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)return fail(error,"Invalid rotation");
     if(!one_of(dj_str(v,"theme",NULL),"dark|light")||!one_of(dj_str(v,"layout",NULL),"single|grid"))return fail(error,"Invalid theme or layout");
+    a=dj_get(v,"appearance");
+    if(a){
+        if(!cJSON_IsObject(a)||cJSON_GetArraySize(a)>6)return fail(error,"Invalid appearance");
+        for(it=a->child;it;it=it->next){
+            const char *key=it->string,*str=it->valuestring;
+            if(!strcmp(key,"accent")||!strcmp(key,"tint")){
+                if(!cJSON_IsString(it)||(*str&&!color_valid(str)))return fail(error,"Invalid theme colour");
+            }else if(!strcmp(key,"shade")){
+                if(!cJSON_IsNumber(it)||it->valuedouble<0||it->valuedouble>100||floor(it->valuedouble)!=it->valuedouble)return fail(error,"Invalid wallpaper shade");
+            }else if(!strcmp(key,"wallpaper")){
+                if(!cJSON_IsString(it)||(*str&&(strlen(str)!=64||strspn(str,"0123456789abcdef")!=64)))return fail(error,"Invalid wallpaper id");
+            }else if(!strcmp(key,"motion")){
+                if(!cJSON_IsString(it)||!one_of(str,"fluid|quick|reduced"))return fail(error,"Invalid motion");
+            }else if(!strcmp(key,"radius")){
+                if(!cJSON_IsNumber(it)||(it->valuedouble!=10&&it->valuedouble!=20&&it->valuedouble!=30))return fail(error,"Invalid corner radius");
+            }else return fail(error,"Unknown appearance field");
+            for(cJSON *prev=a->child;prev!=it;prev=prev->next)if(!strcmp(prev->string,key))return fail(error,"Repeated appearance field");
+        }
+    }
     if(!desk_zone_find(dj_str(v,"timeZone",NULL)))return fail(error,"Unknown IANA time zone");
     if(!desk_id_valid(dj_str(v,"activeCardId",NULL)))return fail(error,"Invalid activeCardId");
+    a=dj_get(v,"gridLayout");
+    if(a){
+        if(!cJSON_IsObject(a)||cJSON_GetArraySize(a)>2)return fail(error,"Invalid home grids");
+        for(cJSON *g=a->child;g;g=g->next){
+            int side=!strcmp(g->string,"portrait");
+            if((!side&&strcmp(g->string,"landscape"))||!cJSON_IsObject(g)||cJSON_GetArraySize(g)>DESK_MAX_CARDS||dj_get(a,g->string)!=g)return fail(error,"Invalid grid");
+            for(it=g->child;it;it=it->next){
+                double anchor=dj_num(it,"cell",-1);const char *shape=dj_str(it,"size","");
+                if(!desk_id_valid(it->string)||dj_get(g,it->string)!=it||!cJSON_IsObject(it)||cJSON_GetArraySize(it)!=2||
+                   !(anchor>=0&&anchor<256&&floor(anchor)==anchor))return fail(error,"Invalid tile placement");
+                int pos=(int)anchor%4;
+                if(!((!side&&!strcmp(shape,"small"))||(!side&&!strcmp(shape,"tall")&&pos<2)||
+                   (!strcmp(shape,"wide")&&!(pos%2))||(!strcmp(shape,"full")&&!pos)))return fail(error,"Invalid tile footprint");
+            }
+        }
+    }
     a=dj_get(v,"cardSpans");
     if(a){
         if(!cJSON_IsObject(a)||cJSON_GetArraySize(a)>DESK_MAX_CARDS)return fail(error,"Invalid tile count");
@@ -87,15 +123,16 @@ int desk_settings_valid(const cJSON *v,char *error){
     return desk_display_settings_valid(v,error);
 }
 int desk_scene_valid(const cJSON *v,char *error){
+    if(dj_get(v,"dataStatus")&&!one_of(dj_str(v,"dataStatus",NULL),"loading|ready|cached|stale|offline|error|unconfigured"))return fail(error,"Invalid card status");
     cJSON *nodes,*n,*values,*value;const char *keys[]={"x","y","width","height","fontSize","radius","value","opacity","strokeWidth","rangeMin","rangeMax"};size_t i;
     if(!dj_type(v,cJSON_Object)||!number_range(v,"width",1,4096)||!number_range(v,"height",1,4096)||!color_valid(dj_str(v,"background",NULL)))return fail(error,"Invalid scene dimensions/background");
     nodes=dj_get(v,"nodes");if(!dj_type(nodes,cJSON_Array)||cJSON_GetArraySize(nodes)>256)return fail(error,"Scene requires at most 256 nodes");
-    int moving_selectors=0;
+    int moving_selectors=0,avatars=0;
     for(n=nodes->child;n;n=n->next){
         if(dj_get(n,"motion")&&(!one_of(dj_str(n,"motion",NULL),"selection|action-focus")||strcmp(dj_str(n,"type",""),"rect")||++moving_selectors>12))return fail(error,"Selection motion requires at most 12 rectangles");
         if(dj_get(n,"focusInset")&&(!number_range(n,"focusInset",0,64)||strcmp(dj_str(n,"motion",""),"action-focus")))return fail(error,"Invalid action focus inset");
-        if(!string_limit(n,"id",1,128)||!one_of(dj_str(n,"type",NULL),"text|rect|line|progress|sparkline|bars|icon|heatmap|usage-chart")||!number_range(n,"x",-4096,8192)||!number_range(n,"y",-4096,8192))return fail(error,"Invalid scene node");
-        if(!strcmp(dj_str(n,"type",""),"icon")&&!one_of(dj_str(n,"icon",NULL),"monitor|copy|wifi|sun|volume-2|moon|settings|x|chevron-left|clock|hourglass|timer|alarm-clock|cpu|memory-stick|thermometer|activity|network|file-text|square-check|timer-reset|minus|plus|circle-play|fan|gpu|arrow-down|arrow-up|map-pin|chevron-right|chevron-down|refresh-cw|wind|droplet|waves|thermometer-sun|cloud|cloud-sun|cloud-moon|cloud-rain|cloud-snow|cloud-fog|cloud-lightning|cloud-rain-wind|sunrise|sunset|gauge|eye|search|check|delete|locate-fixed|umbrella|navigation-2|pause|list|layout-grid|maximize|minimize|volume-x|gamepad-2|library|play|heart|info|history|trophy|shuffle|music|skip-back|skip-forward|disc-3|repeat|repeat-1|battery|battery-charging|battery-warning|wx-coast"))return fail(error,"Unknown built-in SVG icon");
+        if(!string_limit(n,"id",1,128)||!one_of(dj_str(n,"type",NULL),"text|rect|line|progress|sparkline|bars|icon|avatar|heatmap|usage-chart")||!number_range(n,"x",-4096,8192)||!number_range(n,"y",-4096,8192))return fail(error,"Invalid scene node");
+        if(!strcmp(dj_str(n,"type",""),"icon")&&!one_of(dj_str(n,"icon",NULL),"monitor|github|git-merge|git-pull-request|git-commit-horizontal|git-branch|git-fork|star|book-marked|circle-dot|message-square|package|server|hard-drive|lightbulb|house|plug|door-open|pin|layers|bell|power|calendar-days|circle-alert|wifi-off|printer-3d|copy|wifi|sun|volume-2|moon|settings|x|chevron-left|clock|hourglass|timer|alarm-clock|cpu|memory-stick|thermometer|activity|network|file-text|square-check|timer-reset|minus|plus|circle-play|fan|gpu|arrow-down|arrow-up|map-pin|chevron-right|chevron-down|refresh-cw|wind|droplet|waves|thermometer-sun|cloud|cloud-sun|cloud-moon|cloud-rain|cloud-snow|cloud-fog|cloud-lightning|cloud-rain-wind|sunrise|sunset|gauge|eye|search|check|delete|locate-fixed|umbrella|navigation-2|pause|list|layout-grid|maximize|minimize|volume-x|gamepad-2|library|play|heart|info|history|trophy|shuffle|music|skip-back|skip-forward|disc-3|repeat|repeat-1|battery|battery-charging|battery-warning|wx-coast"))return fail(error,"Unknown built-in SVG icon");
         for(i=0;i<sizeof(keys)/sizeof(*keys);i++)if(dj_get(n,keys[i])&&!number_range(n,keys[i],-8192,8192))return fail(error,"Scene contains invalid numeric geometry");
         if(dj_get(n,"text")&&!string_limit(n,"text",0,16384))return fail(error,"Text node exceeds length limit");
         if(dj_get(n,"knobRadius")&&!number_range(n,"knobRadius",0,256))return fail(error,"Invalid slider handle radius");
@@ -103,6 +140,11 @@ int desk_scene_valid(const cJSON *v,char *error){
         if(dj_get(n,"color")&&!color_valid(dj_str(n,"color",NULL)))return fail(error,"Invalid node color");
         if(dj_get(n,"background")&&!color_valid(dj_str(n,"background",NULL)))return fail(error,"Invalid node background");
         values=dj_get(n,"values");if(values){if(!dj_type(values,cJSON_Array)||cJSON_GetArraySize(values)>512)return fail(error,"Too many chart samples");for(value=values->child;value;value=value->next)if(!dj_type(value,cJSON_Number)||!isfinite(value->valuedouble)||fabs(value->valuedouble)>1e12)return fail(error,"Invalid chart sample");}
+        if(!strcmp(dj_str(n,"type",""),"avatar")){
+            cJSON *parts=dj_get(n,"palette");
+            if(++avatars>4||!cJSON_IsArray(parts)||cJSON_GetArraySize(parts)!=4)return fail(error,"Invalid avatar strips");
+            cJSON_ArrayForEach(value,parts)if(!cJSON_IsString(value)||strlen(value->valuestring)!=4096||strspn(value->valuestring,"0123456789abcdefABCDEF")!=4096)return fail(error,"Invalid RGB565 avatar");
+        }
         if(!strcmp(dj_str(n,"type",""),"heatmap")){
             if(!cJSON_IsArray(values)||cJSON_GetArraySize(values)<1||cJSON_GetArraySize(values)>366)return fail(error,"Invalid annual heatmap length");
             for(value=values->child;value;value=value->next)if(value->valuedouble<0&&value->valuedouble!=-1&&value->valuedouble!=-2)return fail(error,"Invalid heatmap sentinel");else if(value->valuedouble>1)return fail(error,"Heatmap samples must be normalized");
@@ -124,14 +166,30 @@ int desk_scene_valid(const cJSON *v,char *error){
         cJSON *xs=dj_get(n,"xValues");if(xs){double previous=-1;if(!dj_type(xs,cJSON_Array)||cJSON_GetArraySize(xs)!=cJSON_GetArraySize(values))return fail(error,"Invalid chart sample positions");
             for(value=xs->child;value;value=value->next){if(!dj_type(value,cJSON_Number)||!isfinite(value->valuedouble)||value->valuedouble<0||value->valuedouble<previous||value->valuedouble>1)return fail(error,"Invalid chart sample position");previous=value->valuedouble;}}
     }
-    cJSON *actions=dj_get(v,"actions");
+    cJSON *actions=dj_get(v,"actions"),*sc=dj_get(v,"scroll");
+    int first=0,end=0;
+    if(sc){
+        const char *keys[]={"top","height","extent","offset","minOffset","maxOffset","nodeStart","nodeEnd","actionStart","actionEnd"};
+        int a[10];
+        for(int i=0;i<10;i++){
+            double val=dj_num(sc,keys[i],-1);
+            if(!number_range(sc,keys[i],0,1048576)||val!=floor(val))return fail(error,"Invalid scroll field");
+            a[i]=(int)val;
+        }
+        if(!desk_id_valid(dj_str(sc,"key",NULL))||a[1]<1||a[0]+a[1]>dj_num(v,"height",0)||a[2]<=a[1]||
+            a[4]>a[3]||a[3]>a[5]||a[5]>a[2]-a[1]||a[6]>=a[7]||a[7]>cJSON_GetArraySize(nodes)||
+            a[8]>a[9]||a[9]>cJSON_GetArraySize(actions))return fail(error,"Invalid scroll window");
+        first=a[8];end=a[9];
+    }
     if(actions){
         if(!cJSON_IsArray(actions)||cJSON_GetArraySize(actions)>64)return fail(error,"Scene allows at most 64 actions");
-        int tab_count=0,selected_tabs=0;
-        for(cJSON *a=actions->child;a;a=a->next){
-            if(!string_limit(a,"id",1,64)||!number_range(a,"x",0,dj_num(v,"width",0))||!number_range(a,"y",0,dj_num(v,"height",0))||
+        int tab_count=0,selected_tabs=0,idx=0;
+        for(cJSON *a=actions->child;a;a=a->next,idx++){
+            int moving=idx>=first&&idx<end;
+            if(moving&&(dj_get(a,"tabSelected")||dj_get(a,"navigation")))return fail(error,"Fixed navigation cannot scroll");
+            if(!string_limit(a,"id",1,64)||!number_range(a,"x",0,dj_num(v,"width",0))||!number_range(a,"y",moving?-4096:0,moving?8192:dj_num(v,"height",0))||
                !number_range(a,"width",1,dj_num(v,"width",0))||!number_range(a,"height",1,dj_num(v,"height",0))||
-               dj_num(a,"x",0)+dj_num(a,"width",0)>dj_num(v,"width",0)||dj_num(a,"y",0)+dj_num(a,"height",0)>dj_num(v,"height",0))return fail(error,"Invalid card action bounds");
+               dj_num(a,"x",0)+dj_num(a,"width",0)>dj_num(v,"width",0)||dj_num(a,"y",0)+dj_num(a,"height",0)>(moving?8192:dj_num(v,"height",0)))return fail(error,"Invalid card action bounds");
             if(dj_get(a,"navigation")&&strcmp(dj_str(a,"navigation",""),"home"))return fail(error,"Invalid card navigation");
             const cJSON *tab=dj_get(a,"tabSelected");
             if(tab){
@@ -151,16 +209,35 @@ int desk_scene_valid(const cJSON *v,char *error){
 }
 int desk_data_valid(const cJSON *v,char *error){
     if(!dj_type(v,cJSON_Object)||dj_num(v,"schemaVersion",0)!=1||!dj_type(dj_get(v,"usage"),cJSON_Object)||!dj_type(dj_get(v,"conversations"),cJSON_Array)||!dj_type(dj_get(v,"stocks"),cJSON_Array)||!dj_type(dj_get(v,"audio"),cJSON_Object)||!dj_type(dj_get(v,"system"),cJSON_Object))return fail(error,"Invalid DataSnapshot");
+    const cJSON *states=dj_get(v,"cardStatus"), *it=NULL;
+    if(states){
+        if(!cJSON_IsObject(states)||cJSON_GetArraySize(states)>DESK_MAX_CARDS)return fail(error,"Invalid card states");
+        cJSON_ArrayForEach(it,states){
+            if(!desk_id_valid(it->string)||!cJSON_IsString(it)||!one_of(it->valuestring,"loading|ready|cached|stale|offline|error|unconfigured"))
+                return fail(error,"Invalid card state");
+        }
+    }
     if(cJSON_GetArraySize(dj_get(v,"conversations"))>100||cJSON_GetArraySize(dj_get(v,"stocks"))>50)return fail(error,"Snapshot exceeds record limit");return 1;
 }
-cJSON *desk_default_settings(void){cJSON *settings=dj_parse("{\"mode\":\"cards\",\"brightness\":35,\"rotation\":0,\"theme\":\"dark\",\"layout\":\"single\",\"activeCardId\":\"clock\",\"cardOrder\":[\"clock\",\"ai-usage\",\"conversations\",\"stocks\",\"system\",\"notes\"],\"carouselEnabled\":false,\"carouselSeconds\":20,\"fpsLimit\":30,\"encoderReversed\":false,\"showStatusBar\":true,\"timeZone\":\"Asia/Shanghai\"}");desk_settings_migrate(settings);return settings;}
+cJSON *desk_default_settings(void){cJSON *settings=dj_parse("{\"mode\":\"cards\",\"brightness\":35,\"rotation\":0,\"theme\":\"dark\",\"layout\":\"single\",\"activeCardId\":\"clock\",\"cardOrder\":[\"clock\",\"ai-usage\",\"system\",\"pc-monitor\",\"printers\",\"notes\",\"weather\",\"calendar\",\"music\",\"github\",\"servers\",\"smart-home\",\"smart-slot\"],\"carouselEnabled\":false,\"carouselSeconds\":20,\"fpsLimit\":30,\"encoderReversed\":false,\"showStatusBar\":true,\"timeZone\":\"Asia/Shanghai\"}");desk_settings_migrate(settings);return settings;}
 cJSON *desk_default_data(void){return dj_parse("{\"schemaVersion\":1,\"receivedAt\":null,\"usage\":{\"source\":\"none\",\"scope\":\"unconfigured\",\"collectedAt\":null,\"sourceLastEventAt\":null,\"freshness\":\"unconfigured\",\"period\":\"today\",\"timeZone\":\"UTC\",\"requests\":0,\"inputTokens\":0,\"outputTokens\":0,\"cacheReadTokens\":0,\"cacheWriteTokens\":0,\"totalTokens\":0,\"costUsd\":null,\"estimatedCost\":false,\"models\":[],\"daily\":[],\"warnings\":[]},\"conversations\":[],\"stocks\":[],\"audio\":{\"available\":false,\"rms\":0,\"peak\":0,\"bands\":[],\"updatedAt\":null,\"source\":\"unavailable\"},\"system\":{\"cpuPercent\":null,\"memoryUsedMb\":null,\"memoryTotalMb\":null,\"temperatureC\":null,\"uptimeSeconds\":null,\"ipAddress\":null}}");}
 int desk_permission(const DeskCard *card,const char *permission){cJSON *a=dj_get(card->manifest,"permissions"),*v;for(v=a?a->child:NULL;v;v=v->next)if(dj_type(v,cJSON_String)&&!strcmp(v->valuestring,permission))return 1;return 0;}
 cJSON *desk_context(Desk *d,DeskCard *card){
     cJSON *ctx=cJSON_CreateObject(),*data=desk_default_data();time_t now=time(NULL);struct tm local;char stamp[40];const char *zone=dj_str(d->settings,"timeZone","UTC");int offset=0;
     const char *permissions[]={"ai.usage","conversations.summary","stocks.quote","audio.level","system.info"};const char *fields[]={"usage","conversations","stocks","audio","system"};size_t i;
     if(desk_local_time(zone,now,&local,&offset)){strftime(stamp,sizeof(stamp),"%Y-%m-%dT%H:%M:%S",&local);desk_zone_suffix(offset,stamp+strlen(stamp));}else snprintf(stamp,sizeof(stamp),"1970-01-01T00:00:00Z");
-    for(i=0;i<5;i++)if(desk_permission(card,permissions[i]))dj_set(data,fields[i],dj_clone(dj_get(d->data,fields[i])));
+    for(i=0;i<5;i++)if(desk_permission(card,permissions[i])){
+        const cJSON *feed=dj_get(d->data,fields[i]);
+        /* An invocation ends before the next snapshot is accepted. Keep the
+         * immutable annual history in one place until it is converted to Lua. */
+        int view=i==0&&card->builtin&&!strcmp(card->id,"ai-usage")&&cJSON_IsObject(feed);
+        dj_set(data,fields[i],view?cJSON_CreateObjectReference(feed->child):dj_clone(feed));
+    }
+    const cJSON *state=dj_get(dj_get(d->data,"cardStatus"),card->id);
+    if(cJSON_IsString(state)){
+        cJSON *row=cJSON_AddObjectToObject(data,"cardStatus");
+        if(row)cJSON_AddStringToObject(row,card->id,state->valuestring);
+    }
     dj_set(data,"receivedAt",dj_clone(dj_get(d->data,"receivedAt")));
     if(dj_get(d->data,"demo"))dj_set(data,"demo",cJSON_CreateBool(dj_bool(d->data,"demo",0)));
     cJSON_AddStringToObject(ctx,"now",stamp);cJSON_AddNumberToObject(ctx,"epochSeconds",(double)now);cJSON_AddStringToObject(ctx,"timeZone",zone);
@@ -171,12 +248,18 @@ cJSON *desk_context(Desk *d,DeskCard *card){
         int pairs[32],n=desk_zone_window(usage_zone?usage_zone:tz,(int64_t)now,pairs,32);
         if(n)cJSON_AddItemToObject(ctx,"usageTimeOffsets",cJSON_CreateIntArray(pairs,n));
     }
+    if(card->builtin&&desk_links_card(card->id))cJSON_AddItemToObject(ctx,"link",desk_links_snapshot(d,card->id));
     if(card->builtin&&!strcmp(card->id,"music"))
         cJSON_AddItemToObject(ctx,"music",desk_music_snapshot(d));
     if(card->builtin&&!strcmp(card->id,"weather"))
         cJSON_AddItemToObject(ctx,"weather",desk_weather_snapshot(d,d->focused||!d->home.enabled));
-    if(card->builtin&&!strcmp(card->id,"pc-monitor")&&d->computer&&desk_millis()-d->computer_at<9000)
-        cJSON_AddItemToObject(ctx,"computer",dj_clone(d->computer));
+    if(card->builtin&&!strcmp(card->id,"pc-monitor")&&d->computer){
+        uint64_t t=desk_millis(),age=t>d->computer_at?t-d->computer_at:0;
+        if(desk_pc_phase(d,t)){
+            cJSON *sample=dj_clone(d->computer);
+            if(sample){dj_set(sample,"receivedAgeMs",cJSON_CreateNumber((double)age));cJSON_AddItemToObject(ctx,"computer",sample);}
+        }
+    }
     if(d->clock&&desk_permission(card,"clock"))cJSON_AddItemToObject(ctx,"clock",desk_clock_snapshot(d->clock,desk_millis(),(int64_t)now,zone));
     if(d->notes&&desk_permission(card,"notes.local"))cJSON_AddItemToObject(ctx,"notes",desk_notes_snapshot(d));
     if(d->focused&&card->builtin&&!strcmp(card->id,"notes"))desk_notes_editor_context(d,ctx);
@@ -187,6 +270,7 @@ cJSON *desk_context(Desk *d,DeskCard *card){
     cJSON_AddNumberToObject(ctx,"width",d->width);cJSON_AddNumberToObject(ctx,"height",d->height);
     cJSON_AddStringToObject(ctx,"surface",d->home.enabled&&!d->focused?"preview":"detail");
     cJSON_AddNumberToObject(ctx,"actionFocus",d->home.option);
+    if(d->focused)cJSON_AddItemToObject(ctx,"scrollOffsets",desk_scroll_offsets(d,card->id));
     cJSON_AddItemToObject(ctx,"settings",dj_clone(card->settings));cJSON_AddItemToObject(ctx,"state",desk_permission(card,"storage.state")?dj_clone(card->state):cJSON_CreateObject());
     cJSON_AddItemToObject(ctx,"data",data);cJSON_AddBoolToObject(ctx,"focused",d->focused);return ctx;
 }

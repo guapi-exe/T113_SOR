@@ -16,7 +16,8 @@ export interface BatteryStatus {
   batteryPercent?: number;
   estimateMethod?: 'terminal-voltage';
   temperatureVerified?: boolean;
-  batteryTemperatureC?: number;
+  batteryTemperatureC?: number; // Only present with verified cell probe and fresh TS.
+  ntcEstimatedC?: number; // Unverified 10k B3950 probe estimate, display only.
   ntcStatus?: 'normal' | 'cool' | 'warm' | 'cold' | 'hot' | 'invalid';
   thermalRegulation?: boolean;
   voltageLimited?: boolean;

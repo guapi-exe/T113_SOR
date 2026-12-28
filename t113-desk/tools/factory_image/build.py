@@ -80,7 +80,8 @@ core_names=[]
 for line in cmake.splitlines():
  if re.match(r'\s*(?:add_library|target_sources)\(desk_core\s',line):
   core_names.extend(re.findall(r'src/(\w+)\.c\b',line))
-assert {'runtime','home','companion','agent','native_g2d','printers'} <= set(core_names)
+assert {'runtime','home','companion','agent','native_g2d','printers','links',
+        'battery','battery_control','battery_guard'} <= set(core_names)
 assert len(core_names)==len(set(core_names))
 crypto_objects=[];crypto_libs=[]
 if config['protected']:
@@ -145,4 +146,6 @@ for exe,main in [('t113-desk',[work/'main.c.o',work/'http.c.o']),
  artifacts.append((exe,target,hashlib.sha256(target.read_bytes()).hexdigest()))
  print(exe,target.stat().st_size,artifacts[-1][2])
 
+# Build the isolated SSH reader and both module and Go license notices before marking the build complete.
+subprocess.run([sys.executable,'-B',root/'device/ssh-monitor/build.py',work/'dsc-ssh'],check=True)
 (here/'core-build.json').write_text(json.dumps(identity(here,config),indent=2)+'\n',encoding='utf8')

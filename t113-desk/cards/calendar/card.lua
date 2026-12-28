@@ -208,11 +208,13 @@ end
 local dark={bg="#19191B",panel="#232325",line="#38383D",soft="#323235",fg="#F4F4F5",muted="#AFB0B7",dim="#787980",mint="#93D9BE",tint="#304D44",warm="#ECC18B"}
 local light={bg="#F5F5F6",panel="#FFFFFF",line="#E6E6E9",soft="#EEEEF1",fg="#202125",muted="#65666F",dim="#989AA2",mint="#176D57",tint="#DBF1E9",warm="#98551B"}
 local function canvas(ctx,small,portrait)
-    local sx,sy=ctx.width/(small and 548 or portrait and 768 or 1024),ctx.height/(small and 322 or portrait and 1024 or 768)
+    local sx,sy=ctx.width/(small and 471 or portrait and 768 or 1024),ctx.height/(small and 245 or portrait and 1024 or 768)
     local scale=math.min(sx,sy)
+    if small then sx,sy=scale,scale end
     local p=ctx.theme=="light" and light or dark
     local scene={width=ctx.width,height=ctx.height,background=small and p.panel or p.bg,nodes={},actions={}}
-    local d={p=p,scene=scene}
+    local mode=DSC and DSC.density and DSC.density(ctx) or (ctx.settings or {}).dscDensity or "detailed"
+    local d={p=p,scene=scene,w=ctx.width/sx,h=ctx.height/sy,low=mode=='compact',high=mode=='detailed'}
     local function add(n)
         n.x,n.y,n.width,n.height=n.x*sx,n.y*sy,n.width*sx,n.height*sy
         if n.fontSize then n.fontSize=n.fontSize*scale end
@@ -250,40 +252,62 @@ end
 
 
 local function preview(d,settings,a,pin)
-    local p=d.p
-    local lunarDate=settings.showLunar~=false and lunar(a)
-    d.text("month",26,19,185,34,month(a),21)
-    d.text("date",22,57,174,116,a.d,90)
-    d.text("weekday",27,176,151,33,"星期"..weekdays[a.wd],23,p.fg)
-    d.text("lunar",27,211,175,27,lunarDate and "农历"..lunarDate or "第 "..week(a).." 周",17,p.muted)
-    local first=settings.sundayFirst and 7 or 1
-    local x,w=205,45
-    for i=0,6 do
-        local wd=(first+i-1)%7+1
-        d.text("weekday-"..i,x+i*w,23,w,24,weekdays[wd],16,wd>=6 and p.mint or p.muted,"center")
+    local p,w,h=d.p,d.w,d.h
+    local stack=h>=410
+    local annual=d.high and settings.dscField1~=false
+    local endY=h-((pin or annual) and 48 or 12)
+    local head=stack and not d.low and endY*.42 or endY
+    local split=math.min(340,w*.36)
+    local center=d.low or stack
+    local x=center and 20 or split
+    local col=(w-x-20)/7
+    local align=center and "center" or "left"
+    local width=center and w-40 or split-22
+    local size=math.min(d.low and 124 or 103,(head-(d.low and 61 or 86))*.78)
+    local top=(head-size*1.24-(d.low and 56 or 82))/2+5
+    d.text("month",20,top,width,28,month(a),19,p.muted,align)
+    d.text("date",20,top+28,width,size*1.24,a.d,size,p.fg,align)
+    local y=top+28+size*1.24
+    d.text("weekday",20,y,width,29,"星期"..weekdays[a.wd],21,p.fg,align)
+    if not d.low and settings.showLunar~=false then
+        local lunarDate,_,festival=lunar(a)
+        if lunarDate then d.text("lunar",20,y+31,width,24,festival or ("农历"..lunarDate),16,festival and p.warm or p.muted,align) end
     end
+    if pin or annual then d.box("divider",20,endY,w-40,1,p.line) end
+    if pin then
+        d.box("pin-marker",20,endY+20,8,8,p.warm,4)
+        local label=settings.dscField2==false and full(pin) or eventName(settings)..(d.high and "   "..full(pin) or "")
+        d.text("pin-name",36,endY+9,w-200,28,label,15,p.muted)
+        d.text("remaining",w-160,endY+8,140,30,distance(pin.days-a.days),17,p.warm,"right")
+    elseif annual then
+        local days=leap(a.y) and 366 or 365
+        d.text("week",20,endY+9,98,28,"第 "..week(a).." 周",16,p.muted)
+        d.line("progress",122,endY+21,w-270,a.index/days)
+        d.text("elapsed",w-140,endY+9,120,28,a.index.." / "..days.." 天",16,p.muted,"right")
+    end
+    if d.low then return d.scene end
+    local first=settings.sundayFirst and 7 or 1
     local offset=(a.wd-a.d+1-first)%7
     local count=length(a.y,a.m)
-    local rows=(offset+count+6)//7
-    local h=192/rows
-    for i=1,count do
-        local k=offset+i-1
-        local cx,y=x+(k%7+.5)*w,54+(k//7+.5)*h
-        local marked=pin and pin.y==a.y and pin.m==a.m and pin.d==i
-        if i==a.d then d.box("today-fill",cx-15,y-15,30,30,p.mint,15) end
-        if marked and i~=a.d then d.box("pin-dot",cx+12,y-10,5,5,p.warm,3) end
-        d.text("day-"..i,cx-w/2,y-12,w,25,i,18,i==a.d and p.bg or p.fg,"center")
+    local rows=d.high and (offset+count+6)//7 or 1
+    local start=stack and head or 10
+    local row=math.min(d.high and 62 or 70,(endY-start-32)/rows)
+    local base=start+(endY-start-row*rows-24)/2
+    for i=0,6 do
+        local wd=(first+i-1)%7+1
+        d.text("weekday-"..i,x+i*col,base,col,24,weekdays[wd],16,wd>=6 and p.mint or p.muted,"center")
     end
-    d.box("divider",27,259,494,1,p.line)
-    if pin then
-        d.box("pin-marker",28,286,8,8,p.warm,4)
-        d.text("pin-name",46,277,356,26,eventName(settings).."   "..full(pin),16,p.muted)
-        d.text("remaining",395,275,126,30,distance(pin.days-a.days),18,p.warm,"right")
-    else
-        local yearDays=leap(a.y) and 366 or 365
-        d.text("week",27,277,108,27,"第 "..week(a).." 周",17,p.muted)
-        d.line("progress",130,288,262,a.index/yearDays)
-        d.text("elapsed",397,277,124,28,a.index.." / "..yearDays.." 天",17,p.muted,"right")
+    local radius=math.min(21,col*.44,row*.49)
+    for i=1,d.high and count or 7 do
+        local day=d.high and date(a.y,a.m,i) or slot(a,i-1-(a.wd-first)%7)
+        if day then
+            local k=(d.high and offset or 0)+i-1
+            local cx,cy=x+(k%7+.5)*col,base+24+(k//7+.5)*row
+            local today=day.key==a.key
+            if today then d.box("today-fill",cx-radius,cy-radius,radius*2,radius*2,p.mint,radius)
+            elseif pin and pin.key==day.key then d.box("pin-dot",cx+11,cy-10,5,5,p.warm,3) end
+            d.text("day-"..day.d,cx-col/2,cy-12,col,24,day.d,math.min(21,radius*1.31),today and p.panel or day.m~=a.m and p.dim or p.fg,"center")
+        end
     end
     return d.scene
 end
@@ -305,30 +329,34 @@ local function summary(d,settings,today,a,pin,portrait)
     d.box("info",24,80,portrait and 720 or 302,portrait and 278 or 664,p.panel,20)
     d.text("summary-month",52,portrait and 104 or 112,246,39,name,23,p.muted)
     d.text("summary-day",45,portrait and 140 or 155,255,portrait and 117 or 155,a.d,portrait and 87 or 118)
-    d.text("summary-weekday",52,portrait and 256 or 314,121,40,"星期"..weekdays[a.wd],25)
+    d.text("summary-weekday",52,portrait and 256 or 314,103,40,"星期"..weekdays[a.wd],25)
     if settings.showLunar~=false and lunarDate and not hasPin then
         d.text("summary-distance",167,portrait and 260 or 317,131,32,distance(a.days-today.days),17,p.mint,"right")
     end
     d.text("summary-lunar",52,portrait and 300 or 359,245,34,subtitle,19,p.muted)
     if portrait then d.box("divider",324,106,1,226,p.line)
     else d.box("divider",left,top,width,1,p.line) end
-    d.text("year-week",left,top+20,104,31,"第 "..week(a).." 周",18)
-    d.text("year-days",left+101,top+20,width-101,31,a.index.." / "..yearDays.." 天",18,p.muted,"right")
-    d.line("year-progress",left,top+65,width,a.index/yearDays)
+    if d.high or (not d.low and not pin) then
+        d.text("year-week",left,top+20,100,31,"第 "..week(a).." 周",18)
+        d.text("year-days",left+101,top+20,width-101,31,a.index.." / "..yearDays.." 天",18,p.muted,"right")
+        d.line("year-progress",left,top+65,width,a.index/yearDays)
+    end
     local y=portrait and 194 or 519
     if pin then
+        if not d.high then y=portrait and 140 or 478 end
         d.box("mark",left,y+1,8,8,p.warm,4)
         d.text("pin-name",left+17,y-7,width-52,28,eventName(settings),18,p.muted)
         d.text("pin-date",left,y+27,width-28,33,full(pin),21)
         d.icon("jump-icon",left+width-21,y+29,20,"chevron-right",p.muted)
         d.text("pin-distance",left,y+64,width,31,distance(pin.days-today.days),18,p.warm)
         d.action("jump",left-6,y-10,width+12,106,"查看"..full(pin))
-    else
+    elseif d.high then
         d.text("pin-name",left,y-7,width,30,"本月进度",18,p.muted)
         d.text("pin-date",left,y+25,width,42,a.d.." / "..length(a.y,a.m).." 天",24)
         d.line("month-progress",left,y+78,width,a.d/length(a.y,a.m))
     end
     local bottom=portrait and 292 or 654
+    if not pin and not d.high then bottom=portrait and (d.low and 194 or 236) or (d.low and 495 or 566) end
     local label=hasPin and "取消标记" or pin and "更换重要日期" or "设为重要日期"
     d.box("pin-fill",left,bottom,width,portrait and 48 or 60,p.soft,13)
     d.text("pin-label",left,bottom+(portrait and 11 or 16),width,31,label,19,p.fg,"center")
@@ -341,7 +369,7 @@ local function grid(d,settings,today,a,pin,picking,portrait)
     if portrait then x,y,w,h=24,378,720,622 end
     d.box("calendar",x,y,w,h,p.panel,20)
     local heading=picking and (a.y.." 年") or month(a)
-    local labelWidth=picking and 88 or 153
+    local labelWidth=picking and 112 or 202
     d.text("heading",x+26,y+24,labelWidth,40,heading,25)
     d.icon("heading-arrow",x+labelWidth+30,y+33,20,"chevron-down",p.muted)
     d.action("month-menu",x+14,y+12,labelWidth+54,58,picking and "返回月历" or "选择年份和月份")
@@ -364,8 +392,9 @@ local function grid(d,settings,today,a,pin,picking,portrait)
             local id="month-"..i
             local current=a.y==today.y and i==today.m
             d.box(id.."-bg",cx+5,cy+5,cw-10,ch-10,a.m==i and p.tint or p.soft,15)
-            d.text(id.."-text",cx,cy+ch/2-31,cw,41,i.." 月",26,(a.m==i or current) and p.mint or p.fg,"center")
-            d.text(id.."-hint",cx,cy+ch/2+9,cw,27,current and "本月" or length(a.y,i).." 天",17,p.muted,"center")
+            local hint=current or d.high
+            d.text(id.."-text",cx,cy+ch/2-(hint and 31 or 20),cw,41,i.." 月",26,(a.m==i or current) and p.mint or p.fg,"center")
+            if hint then d.text(id.."-hint",cx,cy+ch/2+10,cw,27,current and "本月" or length(a.y,i).." 天",17,p.muted,"center") end
             d.action(id,cx,cy,cw,ch,a.y.."年"..i.."月")
         end
         return
@@ -392,9 +421,12 @@ local function grid(d,settings,today,a,pin,picking,portrait)
             if selected then d.box("selected",cx+4,cy+3,cw-8,ch-6,p.tint,15,"selection") end
             if isToday and not selected then d.box("today-line",cx+cw/2-9,cy+ch-7,18,3,p.mint,2) end
             if marked then d.box("pinned-dot",cx+cw-18,cy+12,7,7,p.warm,4) end
-            local _,short,festival=lunar(day)
-            if settings.showLunar==false then short=nil end
-            d.text(id.."-date",cx,cy+ch/2-(short and 30 or 18),cw,36,day.d,24,ink,"center")
+            local short,festival
+            if not d.low and settings.showLunar~=false then
+                local _,label,holiday=lunar(day)
+                short,festival=label,holiday
+            end
+            d.text(id.."-date",cx,cy+ch/2-(short and 31 or 18),cw,36,day.d,24,ink,"center")
             if short then
                 d.text(id.."-lunar",cx,cy+ch/2+5,cw,24,short,15,outside and p.dim or festival and p.warm or selected and p.mint or p.muted,"center")
             end
@@ -415,8 +447,7 @@ local function render(ctx)
         d.text("header-date",portrait and 348 or 604,22,390,33,today and ("今天   "..full(today).."   星期"..weekdays[today.wd]) or "",17,d.p.muted,"right")
     end
     if not today then
-        local w=small and 548 or portrait and 768 or 1024
-        d.text("no-time",0,small and 140 or 355,w,44,"请先校准设备时间",small and 18 or 25,d.p.muted,"center")
+        d.text("no-time",0,d.h/2-22,d.w,44,"请先校准设备时间",small and 18 or 25,d.p.muted,"center")
         return d.finish()
     end
     if small then return preview(d,settings,today,pin) end
@@ -424,4 +455,6 @@ local function render(ctx)
     summary(d,settings,today,a,pin,portrait)
     return d.finish()
 end
-return {render=render,on_event=on_event}
+local entry={render=render,on_event=on_event}
+if DSC then return DSC.bind("calendar",entry) end
+return entry

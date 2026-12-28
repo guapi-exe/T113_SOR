@@ -3,6 +3,7 @@
 #include "screen_terminal.h"
 #include "home_layout.h"
 #include "../src/touch_motion.h"
+#include "../src/expand_motion.h"
 #include "../src/touch_shortcut.h"
 #include <math.h>
 #include <stdio.h>
@@ -19,6 +20,23 @@ static int touch(Desk *d,const char *phase,double x,double y){
     char error[DESK_ERR]={0};return desk_home_touch(d,phase,x/1024.,y/768.,error);
 }
 static int tap(Desk *d,double x,double y){return touch(d,"down",x,y)&&touch(d,"up",x,y);}
+static int tap_home_period(Desk *d,const char *id){
+    const cJSON *actions=dj_get(d->frame,"actions");
+    double sx=dj_num(d->frame,"width",0)/HOME_W,sy=dj_num(d->frame,"height",0)/HOME_H;
+    if(sx<=0||sy<=0)return 0;
+    for(const cJSON *a=actions?actions->child:NULL;a;a=a->next){
+        if(strcmp(dj_str(a,"id",""),id))continue;
+        char key[64];snprintf(key,sizeof(key),"home-ai-%s-label",id);
+        const cJSON *label=named(d,key);
+        double w=dj_num(a,"width",0),h=dj_num(a,"height",0);
+        double x=dj_num(a,"x",-1)+w/2,y=dj_num(a,"y",-1)+h/2;
+        if(!label||w<44*sx||h<44*sy)return 0;
+        CHECK(fabs(x-dj_num(label,"x",-1)-dj_num(label,"width",0)/2)<sx&&
+              fabs(y-dj_num(label,"y",-1)-dj_num(label,"height",0)/2)<2*sy,"period hit area centers on its visible label");
+        return tap(d,x/sx,y/sy);
+    }
+    return 0;
+}
 static double plot_sample(const cJSON *plot,const char *field,int index){
     const cJSON *sample=cJSON_GetArrayItem(dj_get(plot,field),index);
     return cJSON_IsNumber(sample)?sample->valuedouble:NAN;
@@ -35,10 +53,67 @@ static int key(Desk *d,const char *type,int delta){
     cJSON_AddStringToObject(v,"type",type);cJSON_AddNumberToObject(v,"delta",delta);
     ok=desk_event(d,v,error);cJSON_Delete(v);return ok;
 }
+static double node_mid_y(const cJSON *n){return dj_num(n,"y",-100)+dj_num(n,"height",0)/2;}
+static void mode_menu_tests(Desk *d){
+    int tv=!!desk_tv_supported(),n=4+tv;
+    CHECK(tap(d,100,695)&&d->home.panel==1&&d->home.option==0,"mode sheet opens on cards");
+    const cJSON *nodes=dj_get(d->frame,"nodes"),*focus=named(d,"home-mode-focus");
+    int start=(int)dj_num(d->frame,"sheetStart",-1),seen=0;
+    for(const cJSON *it=cJSON_GetArrayItem(nodes,start);it;it=it->next){
+        const char *text=dj_str(it,"text","");
+        CHECK(strcmp(text,"掌机游戏")&&strcmp(text,"控制中心")&&strcmp(text,"通知中心"),"mode sheet contains only display modes and terminal");
+        if(*text&&strcmp(dj_str(it,"id",""),"home-mode-hint")&&strcmp(dj_str(it,"id",""),"home-panel-title"))seen++;
+    }
+    CHECK(seen==n&&named(d,"home-mode-wired")&&named(d,"home-mode-wireless")&&!!named(d,"home-mode-cast")==tv,
+          "USB, Wi-Fi and optional DLNA share one compact sheet");
+    double first=node_mid_y(named(d,"home-mode-cards")),last=node_mid_y(named(d,"home-mode-terminal"));
+    CHECK(first>0&&last>first&&!strcmp(dj_str(focus,"motion",""),"selection")&&fabs(first-node_mid_y(focus))<1,
+          "animated mode highlight is centered on the first label");
+    CHECK(key(d,"rotate",-1)&&d->home.option==n-1&&fabs(last-node_mid_y(named(d,"home-mode-focus")))<1,
+          "wheel wraps directly from cards to terminal");
+#ifdef _WIN32
+    CHECK(!key(d,"click",0)&&d->home.panel==1&&!d->pocket&&!d->settings_ui&&strstr(d->home.notice,"Linux PTY"),
+          "terminal unavailable on Windows keeps the menu open and never launches games");
+#endif
+    CHECK(key(d,"rotate",1)&&d->home.option==0&&tap(d,181,first)&&!d->home.panel&&!d->home.dock&&!d->focused&&
+          !strcmp(dj_str(d->settings,"mode",""),"cards"),"tapping the first visible row returns to the card desktop");
+    CHECK(tap(d,612,45)&&d->settings_ui&&!strcmp(dj_str(named(d,"settings-title"),"text",""),"通知中心")&&key(d,"back",0)&&!d->settings_ui,
+          "notifications stay accessible from the home header");
+    CHECK(tap(d,725,45)&&d->settings_ui&&!strcmp(dj_str(named(d,"settings-title"),"text",""),"控制中心")&&key(d,"back",0)&&!d->settings_ui,
+          "control center stays accessible from the home header");
+}
 static const cJSON *scene_node(const cJSON *scene,const char *id){
     const cJSON *nodes=dj_get(scene,"nodes");
     for(const cJSON *n=nodes?nodes->child:NULL;n;n=n->next)if(!strcmp(dj_str(n,"id",""),id))return n;
     return NULL;
+}
+static void usage_window_tests(Desk *d){
+    DeskCard *c=desk_find(d,"ai-usage");if(!c)return;
+    cJSON *save=d->data;d->data=desk_default_data();
+    cJSON *usage=dj_parse("{\"collectedAt\":\"2025-01-02T12:00:00Z\",\"timeZone\":\"UTC\",\"period\":\"365d\",\"freshness\":\"current\",\"history\":{\"from\":\"2024-01-04\",\"to\":\"2025-01-02\",\"daily\":[]}}");
+    cJSON *days=dj_get(dj_get(usage,"history"),"daily");
+    /* Out-of-order records and two counts for the same day are intentional. */
+    const char *dates[]={"2024-02-29","2025-01-01","2025-01-01","2025-01-02","2023-12-31","2024-12-26","2024-12-31","2025-01-03"};
+    for(int i=0;i<80;i++){
+        cJSON *row=cJSON_CreateObject();cJSON_AddStringToObject(row,"date",i<8?dates[i]:"2024-03-01");
+        cJSON_AddNumberToObject(row,"totalTokens",100+i);cJSON_AddItemToArray(days,row);
+    }
+    dj_set(d->data,"usage",usage);cJSON *original=dj_clone(usage);
+    cJSON *ctx=desk_context(d,c);char error[DESK_ERR]={0};
+    dj_set(ctx,"now",cJSON_CreateString("2025-01-02T13:00:00Z"));
+    int periods[]={1,7,30,90,365};
+    for(int mode=0;mode<3;mode++)for(int i=0;i<5;i++){
+        dj_set(ctx,"surface",cJSON_CreateString(mode?"detail":"preview"));
+        dj_set(ctx,"focused",cJSON_CreateBool(mode!=0));
+        dj_set(dj_get(ctx,"state"),"section",cJSON_CreateString(mode==2?"trends":"overview"));
+        dj_set(dj_get(ctx,"state"),"periodDays",cJSON_CreateNumber(periods[i]));
+        cJSON *whole=desk_lua_call(c->source,"render",ctx,NULL,error);
+        cJSON *slice=desk_run_card(d,c,"render",ctx,NULL,error,NULL);
+        CHECK(whole&&slice&&cJSON_Compare(whole,slice,1),"selective history matches the full input");
+        cJSON_Delete(whole);cJSON_Delete(slice);
+    }
+    cJSON_Delete(ctx);CHECK(cJSON_Compare(usage,original,1),"render leaves the original annual snapshot unchanged");
+    cJSON_Delete(original);cJSON_Delete(d->data);d->data=save;
 }
 static void usage_tests(Desk *d){
     DeskCard *card=desk_find(d,"ai-usage");char error[DESK_ERR]={0};cJSON *scene;
@@ -57,7 +132,15 @@ static void usage_tests(Desk *d){
     CHECK(!strcmp(dj_str(scene_node(scene,"usage-today"),"text",""),"2.48M"),"today follows source timezone across UTC midnight");
     CHECK(!strcmp(dj_str(scene_node(scene,"usage-average"),"text",""),"149.3k"),"daily average includes zero-use days");
     CHECK(cJSON_GetArraySize(dj_get(scene_node(scene,"usage-series"),"values"))==30,"30 daily bins");
-    CHECK(!strcmp(dj_str(scene_node(scene,"usage-active-days"),"text",""),"活跃 3 天"),"active days count dates rather than records");cJSON_Delete(scene);
+    CHECK(!strcmp(dj_str(scene_node(scene,"usage-active-days"),"text",""),"活跃 3 天"),"default detail density counts dates rather than records");
+    CHECK(!strcmp(dj_str(scene_node(scene,"usage-date-first"),"text",""),"11.06")&&
+          !strcmp(dj_str(scene_node(scene,"usage-date-last"),"text",""),"12.05"),"default preview shows both ends of the 30-day window");
+    cJSON_Delete(scene);
+    cJSON *standard=dj_clone(ctx);
+    dj_set(dj_get(standard,"settings"),"dscDensity",cJSON_CreateString("standard"));
+    scene=desk_lua_call(card->source,"render",standard,NULL,error);
+    CHECK(!strcmp(dj_str(scene_node(scene,"usage-active-days"),"text",""),"活跃 3 天"),"standard active days count dates rather than records");
+    cJSON_Delete(scene);cJSON_Delete(standard);
     dj_set(dj_get(ctx,"state"),"periodDays",cJSON_CreateNumber(7));
     scene=desk_lua_call(card->source,"render",ctx,NULL,error);
     CHECK(!strcmp(dj_str(scene_node(scene,"usage-total"),"text",""),"3.48M")&&cJSON_GetArraySize(dj_get(scene_node(scene,"usage-series"),"values"))==7,"7-day filter");cJSON_Delete(scene);
@@ -81,7 +164,11 @@ static void usage_tests(Desk *d){
     CHECK(!strcmp(dj_str(scene_node(scene,"usage-total"),"text",""),"—"),"unconfigured usage does not invent totals");cJSON_Delete(scene);
     dj_set(ctx,"now",cJSON_CreateString("2024-03-01T12:00:00+09:00"));dj_set(dj_get(ctx,"state"),"periodDays",cJSON_CreateNumber(7));
     scene=desk_lua_call(card->source,"render",ctx,NULL,error);
-    CHECK(!strcmp(dj_str(scene_node(scene,"usage-date-first"),"text",""),"02.24"),"date windows include leap day");cJSON_Delete(scene);cJSON_Delete(ctx);
+    CHECK(!strcmp(dj_str(scene_node(scene,"usage-date-first"),"text",""),"02.24")&&
+          !strcmp(dj_str(scene_node(scene,"usage-date-last"),"text",""),"03.01"),"default date window includes leap day");cJSON_Delete(scene);
+    dj_set(dj_get(ctx,"settings"),"dscDensity",cJSON_CreateString("standard"));
+    scene=desk_lua_call(card->source,"render",ctx,NULL,error);
+    CHECK(!strcmp(dj_str(scene_node(scene,"usage-date-first"),"text",""),"02.24"),"standard date window includes leap day");cJSON_Delete(scene);cJSON_Delete(ctx);
 }
 static void pan_seam_tests(void){
     for(int size=1536;size<=2048;size+=512){
@@ -143,19 +230,72 @@ static void touch_pacing_tests(void){
         CHECK(desk_pan_position(&p,1091+sent,shown,2048)==0,"untimed input uses exact coordinates");
     }
 }
+static void expand_tests(Desk *d){
+    char error[DESK_ERR]={0};
+    for(int opening=0;opening<=1;opening++){
+        int ms=opening?DSC_OPEN_MS:DSC_CLOSE_MS;
+        double p=motion_expand_step(0,80,ms,opening,0,0);
+        double back=motion_expand_step(p,16,ms,opening,1,0);
+        double again=motion_expand_step(back,16,ms,opening,0,0);
+        CHECK(back<p&&back>0&&again>back&&again<1&&fabs(again-p)<.02,
+              "two reversals walk from the last submitted pose, without an endpoint jump");
+        CHECK(motion_expand_step(again,100,ms,opening,1,0)==0,
+              "interrupted flight returns in the remaining distance budget");
+    }
+    cJSON *saved=dj_clone(d->settings),*pose=dj_parse("{\"automatic\":false}");
+    for(int grid=0;grid<=1;grid++){
+        dj_set(d->settings,"layout",cJSON_CreateString(grid?"grid":"single"));
+        for(int angle=270;angle>=0;angle-=90){
+            dj_set(pose,"locked",cJSON_CreateNumber(angle));
+            CHECK(desk_orientation_action(d,pose,error)&&desk_rotation(d)==angle,"rotate expansion fixture");
+            DeskLayerRect a=home_detail_anchor(0,angle,d->width,d->height);
+            if(grid)CHECK(desk_grid_anchor(d,"clock",0,angle,&a),"grid anchors the actual clock");
+            for(int opening=0;opening<=1;opening++){
+                int copied=0;
+                for(int i=1;i<=13;i++){
+                    DeskLayerRect outer,inner;
+                    motion_expand_band(a,d->width,d->height,(i-1)/13.,i/13.,opening,&outer,&inner);
+                    CHECK(outer.x>=0&&outer.y>=0&&outer.x+outer.width<=d->width&&outer.y+outer.height<=d->height,
+                          "all exposed bands remain in physical scanout");
+                    CHECK(!inner.width||(inner.x>=outer.x&&inner.y>=outer.y&&inner.x+inner.width<=outer.x+outer.width&&
+                          inner.y+inner.height<=outer.y+outer.height),"software transition never overlaps a retired band");
+                    copied+=outer.width*outer.height-inner.width*inner.height;
+                }
+                CHECK(copied==d->width*d->height,"software flight copies exactly one frame");
+            }
+            double x=a.x+a.width*.5,y=a.y+a.height*.5;
+            CHECK(tap(d,x,y)&&d->focused&&named(d,"time"),"physical anchor opens clock in all four orientations");
+            CHECK(key(d,"back",0)&&!d->focused&&named(d,"home-clock-time"),"return to the source card");
+            CHECK(tap(d,x,y)&&d->focused&&key(d,"back",0)&&!d->focused,"rapid reopen and return retain target");
+        }
+    }
+    cJSON_Delete(pose);cJSON_Delete(d->settings);d->settings=saved;
+    CHECK(desk_render(d,error),"restore original home");
+}
 int main(int argc,char **argv){
     Desk d;char error[DESK_ERR]={0};cJSON *defaults,*bar;double x,y,w;size_t i;
     if(argc<3||!desk_init(&d,argv[1],argv[2],error))return 2;
+    {
+        cJSON *old=dj_parse("{\"cardOrder\":[\"pocket\",\"custom\",\"clock\",\"pocket\"],\"activeCardId\":\"pocket\",\"cardSpans\":{\"pocket\":2,\"clock\":4},\"gridLayout\":{\"landscape\":{\"pocket\":{},\"custom\":{}},\"portrait\":{\"pocket\":{}}}}");
+        CHECK(desk_settings_migrate(old)&&!desk_settings_migrate(old),"retiring a launcher is idempotent");
+        cJSON *grids=dj_get(old,"gridLayout");
+        CHECK(!strcmp(dj_str(old,"activeCardId",""),"custom")&&cJSON_GetArraySize(dj_get(old,"cardOrder"))==2&&
+              !dj_get(dj_get(old,"cardSpans"),"pocket")&&dj_num(dj_get(old,"cardSpans"),"clock",0)==4&&
+              dj_get(dj_get(grids,"landscape"),"custom")&&!dj_get(dj_get(grids,"landscape"),"pocket")&&
+              !dj_get(dj_get(grids,"portrait"),"pocket"),"keep custom tiles while removing old game placements");
+        cJSON_Delete(old);
+    }
     touch_pacing_tests();
     d.home.enabled=1;d.width=1024;d.height=768;
     defaults=desk_default_settings();CHECK(desk_save_settings(&d,defaults,error),"fresh settings");
     cJSON_Delete(defaults);
     CHECK(!desk_find(&d,"audio"),"retired waveform card is absent");
-    usage_tests(&d);
+    usage_tests(&d);usage_window_tests(&d);
     if(argc==5)snprintf(d.font_path,sizeof(d.font_path),"%s",argv[3]);
     if(!desk_renderer_init(&d,NULL,error)){fprintf(stderr,"renderer: %s\n",error);return 2;}
     CHECK(desk_render(&d,error)&&desk_scene_valid(d.frame,error),"valid native home");
     CHECK(named(&d,"home-header-date")&&named(&d,"home-header-time"),"home header keeps time available on every card");
+    mode_menu_tests(&d);
     {
         DeskChord g={0};
         DeskTouchPoint start[]={{10,.2,.2},{12,.5,.2},{5,.7,.22}};
@@ -195,10 +335,20 @@ int main(int argc,char **argv){
     }
     {
         double scale=dj_num(d.frame,"width",1024)/1024.;
-        double clock_sx=568*scale/548,clock_sy=338*scale/322;
+        int found_face=0;
+        const cJSON *nodes=dj_get(d.frame,"nodes");
+        for(const cJSON *n=nodes?nodes->child:NULL;n;n=n->next){
+            if(!strcmp(dj_str(n,"type",""),"rect")&&fabs(dj_num(n,"x",-1)-228*scale)<.01&&
+               fabs(dj_num(n,"y",-1)-166*scale)<.01&&fabs(dj_num(n,"width",0)-568*scale)<.01&&
+               fabs(dj_num(n,"height",0)-338*scale)<.01){found_face=1;break;}
+        }
         const cJSON *clock_time=named(&d,"home-clock-time");
+        double tx=dj_num(clock_time,"x",-1)/scale,ty=dj_num(clock_time,"y",-1)/scale;
+        double tw=dj_num(clock_time,"width",0)/scale,th=dj_num(clock_time,"height",0)/scale;
         CHECK(fabs(dj_num(named(&d,"home-header-date"),"x",-1)-112*scale)<.01,"date sits close to the brand at the left of the header");
-        CHECK(fabs(dj_num(clock_time,"x",-1)-(228*scale+22*clock_sx))<.01&&fabs(dj_num(clock_time,"width",-1)-505*clock_sx)<.01&&fabs(dj_num(clock_time,"y",-1)-(166*scale+82*clock_sy))<.01,"home cards use the slightly larger, lower layout");
+        CHECK(found_face,"home card is centered at the lower 568 x 338 position");
+        CHECK(fabs(tx+tw/2-512)<1&&tw>=500&&tw<=568&&th>=80&&ty>=166&&ty+th<=504&&
+              !strcmp(dj_str(clock_time,"align",""),"center"),"clock time stays large and centered within the home card");
         CHECK(fabs(dj_num(named(&d,"home-600"),"y",-1)-623*scale)<.01,"page indicators move down toward the fixed dock");
     }
     {
@@ -219,10 +369,15 @@ int main(int argc,char **argv){
     }
     CHECK(named(&d,"home-clock-time")&&named(&d,"home-clock-date")&&named(&d,"home-brand"),"clock preview shows time and date on the default center page");
     CHECK(!strcmp(dj_str(d.frame,"background",""),"#1A1A1D"),"matches reference canvas");
+    expand_tests(&d);
+    CHECK(touch(&d,"down",500,300)&&key(&d,"click",0)&&d.focused&&!d.home.pressed&&
+          touch(&d,"up",500,300)&&key(&d,"back",0)&&!d.focused,"wheel takes ownership from a held preview");
+    CHECK(touch(&d,"down",500,300)&&touch(&d,"move",524,324)&&touch(&d,"up",500,300)&&!d.focused,
+          "a diagonal drag back to the press point must not launch detail");
     CHECK(tap(&d,890,300)&&!strcmp(dj_str(d.settings,"activeCardId",""),"ai-usage"),"tap neighbor selects AI usage");
     CHECK(named(&d,"home-ai-usage-series")!=NULL,"home uses the full trend card");
-    CHECK(tap(&d,480,197)&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==7,"home period selector chooses 7 days");
-    CHECK(tap(&d,550,197)&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==30,"home period selector chooses 30 days");
+    CHECK(tap_home_period(&d,"period-7")&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==7,"home period selector chooses 7 days");
+    CHECK(tap_home_period(&d,"period-30")&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==30,"home period selector chooses 30 days");
     CHECK(touch(&d,"down",730,300)&&touch(&d,"move",810,300)&&touch(&d,"up",880,300)&&named(&d,"home-clock-time"),"horizontal swipe returns to clock");
     {
         cJSON *ids=desk_card_order(&d);int count=cJSON_GetArraySize(ids);
@@ -358,10 +513,21 @@ int main(int argc,char **argv){
     desk_display_poll(&d);CHECK(d.display.effective==60,"release must not replay a fade from the previous brightness");
     if(argc==5)CHECK(desk_renderer_ppm(&d,argv[4],error),"actual slider frame export");
     CHECK(tap(&d,646,695)&&d.home.panel==4&&named(&d,"home-volume-slider")&&named(&d,"home-sound-microphone"),"sound panel uses a volume slider and a separate microphone control");
+#ifdef DESK_TEST_MIXER
+    CHECK(d.home.volume==48,"test build must exercise the sound slider");
+#endif
     if(d.home.volume>=0){
         int original_volume=d.home.volume,actual=-1;
         cJSON *volume=named(&d,"home-volume-slider");double sx=dj_num(volume,"x",0),sy=dj_num(volume,"y",0)+3,sw=dj_num(volume,"width",0);
         int original_mic=d.audio_enabled;
+#ifdef DESK_TEST_MIXER
+        CHECK(touch(&d,"down",sx,sy)&&touch(&d,"cancel",sx,sy)&&d.home.volume==original_volume,"cancel restores the sound level");
+        CHECK(desk_speaker_level(-1,&actual,error)&&actual==original_volume,"cancel also restores the mixer");
+        CHECK(touch(&d,"down",sx,sy),"start drag during desktop edit");
+        cJSON *sync=dj_clone(d.settings);dj_set(sync,"speakerVolume",cJSON_CreateNumber(67));
+        CHECK(desk_save_settings(&d,sync,error),"apply sound from desktop");cJSON_Delete(sync);
+        CHECK(!d.home.pressed&&touch(&d,"up",sx+sw,sy)&&d.home.volume==67&&dj_num(d.settings,"speakerVolume",0)==67,"stale pointer up must not override new volume");
+#endif
         CHECK(touch(&d,"down",sx,sy)&&d.home.volume==0&&touch(&d,"move",sx+sw,sy)&&d.home.volume==100,"touch dragging reaches both ends of the speaker volume slider");
         CHECK(touch(&d,"move",sx+sw*.6,sy+50)&&d.home.volume==60&&d.audio_enabled==original_mic,"volume stays captured when crossing the microphone row");
         CHECK(touch(&d,"up",sx+sw*.33,sy+48)&&d.home.volume==33,"release uses the final contact position even without another move");
@@ -411,17 +577,21 @@ int main(int argc,char **argv){
         dj_set(d.settings,"activeCardId",cJSON_CreateString("system"));d.home.panel=0;
         cJSON *sys=dj_get(d.data,"system");
         dj_set(sys,"cpuHistory",cJSON_CreateArray());
+        /* Direct fixture writes bypass the provider's refresh boundary. */
+        desk_card_invalidate_auto(&d,"system");
         CHECK(desk_render(&d,error)&&named(&d,"home-system-value-cpu")&&named(&d,"home-system-value-memory")&&named(&d,"home-system-value-temperature")&&named(&d,"home-system-uptime"),"home system preview exposes CPU, memory, temperature and uptime");
         CHECK(!named(&d,"home-system-plot-1")&&!strcmp(dj_str(named(&d,"home-system-plot-empty"),"text",""),"等待采样"),"empty CPU history shows its waiting state");
         dj_set(sys,"cpuHistory",dj_parse("[{\"ageSeconds\":61,\"percent\":99},{\"ageSeconds\":62,\"percent\":100},"
             "{\"ageSeconds\":0,\"percent\":7},{\"ageSeconds\":19,\"percent\":6},{\"ageSeconds\":1,\"percent\":0},"
             "{\"ageSeconds\":20,\"percent\":5},{\"ageSeconds\":18,\"percent\":null},{\"ageSeconds\":-1,\"percent\":50}]"));
+        desk_card_invalidate_auto(&d,"system");
         CHECK(desk_render(&d,error),"live CPU plot updates from an empty history");
         cJSON *plot=named(&d,"home-system-plot-1"),*recent=named(&d,"home-system-plot-2");
         CHECK(dj_num(plot,"rangeMin",-1)==0&&dj_num(plot,"rangeMax",-1)==100&&dj_num(recent,"rangeMin",-1)==0&&dj_num(recent,"rangeMax",-1)==100,"CPU graph retains a fixed percentage scale across gaps");
         CHECK(!named(&d,"home-system-plot-3")&&cJSON_GetArraySize(dj_get(plot,"values"))==2&&plot_sample(plot,"values",0)==5&&plot_sample(plot,"values",1)==6&&cJSON_GetArraySize(dj_get(recent,"values"))==2&&plot_sample(recent,"values",0)==0&&plot_sample(recent,"values",1)==7,"CPU history sorts actual times, keeps zero, and excludes unknown, stale and future samples");
         CHECK(fabs(plot_sample(plot,"xValues",0)-2./3)<.0001&&fabs(plot_sample(plot,"xValues",1)-41./60)<.0001&&fabs(plot_sample(recent,"xValues",0)-59./60)<.0001&&plot_sample(recent,"xValues",1)==1,"missing history stays blank between segments on the sixty-second time axis");
         cJSON_AddItemToArray(dj_get(sys,"cpuHistory"),dj_parse("{\"ageSeconds\":2,\"percent\":8}"));
+        desk_card_invalidate_auto(&d,"system");
         CHECK(desk_render(&d,error)&&cJSON_GetArraySize(dj_get(named(&d,"home-system-plot-2"),"values"))==3,"CPU sample-count growth supports incremental rendering");
         char graph_file[DESK_PATH];snprintf(graph_file,sizeof(graph_file),"%s/plot-pixels.ppm",argv[2]);
         uint32_t plotted=pixel_hash(&d,graph_file,error);

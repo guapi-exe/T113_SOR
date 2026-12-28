@@ -244,10 +244,7 @@ int desk_management_pairing_input(Desk *d,const cJSON *event){
     if(!desk_management_pairing_active())return 0;
     const char *type=dj_str(event,"type","");if(!strcmp(type,"back")||!strcmp(type,"click")||(!strcmp(type,"touch")&&!strcmp(dj_str(event,"phase",""),"up"))){management.challenge[0]=management.pin[0]=0;char error[DESK_ERR];desk_render(d,error);}return 1;
 }
-static char *base64_encode(const unsigned char *bytes,size_t count){
-    static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";char *out=malloc((count+2)/3*4+1);if(!out)return NULL;size_t used=0;
-    for(size_t i=0;i<count;i+=3){unsigned a=bytes[i],b=i+1<count?bytes[i+1]:0,c=i+2<count?bytes[i+2]:0;out[used++]=alphabet[a>>2];out[used++]=alphabet[((a&3)<<4)|(b>>4)];out[used++]=i+1<count?alphabet[((b&15)<<2)|(c>>6)]:'=';out[used++]=i+2<count?alphabet[c&63]:'=';}out[used]=0;return out;
-}
+#include "asset_base64.h"
 static Terminal *find_terminal(const char *id){if(!management.initialized||!*id)return NULL;for(int i=0;i<TERMINALS;i++)if(*management.terminals[i].id&&!strcmp(management.terminals[i].id,id))return &management.terminals[i];return NULL;}
 static int queue_input(Terminal *t,const char *bytes,size_t length){
     size_t pending=t->input_used-t->input_sent;
@@ -310,7 +307,7 @@ static cJSON *terminal_request(const char *path,const cJSON *body,int *status,in
     if(!strcmp(path,"/v1/terminal/read")){
         double n=dj_num(body,"cursor",0);if(n<0||n>1e12||(double)(uint64_t)n!=n){*status=400;return failure("Invalid output cursor");}
         uint64_t cursor=(uint64_t)n;int truncated=cursor<t->begin;if(cursor<t->begin)cursor=t->begin;if(cursor>t->end)cursor=t->end;
-        size_t length=(size_t)(t->end-cursor);if(length>16384)length=16384;unsigned char bytes[16384];for(size_t i=0;i<length;i++)bytes[i]=t->output[(cursor+i)%OUTPUT_BYTES];char *encoded=base64_encode(bytes,length);
+        size_t length=(size_t)(t->end-cursor);if(length>16384)length=16384;unsigned char bytes[16384];for(size_t i=0;i<length;i++)bytes[i]=t->output[(cursor+i)%OUTPUT_BYTES];char *encoded=desk_encode64(bytes,length);
         cJSON *v=cJSON_CreateObject();cJSON_AddStringToObject(v,"data",encoded?encoded:"");free(encoded);cJSON_AddStringToObject(v,"encoding","base64");cJSON_AddNumberToObject(v,"cursor",(double)(cursor+length));cJSON_AddBoolToObject(v,"closed",t->closed&&cursor+length>=t->end);cJSON_AddBoolToObject(v,"truncated",truncated);return v;
     }
     if(!strcmp(path,"/v1/terminal/close")){terminal_close(t);return dj_parse("{\"ok\":true,\"sessionPreserved\":true}");}

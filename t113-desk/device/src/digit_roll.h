@@ -127,10 +127,10 @@ static int digit_watch_fraction(Desk *d,const char *watch){
     return index>5;
 }
 static int digit_eligible(Desk *d,Renderer *r,const char *id,const char *text){
-    return r->plots.carry_allowed&&!r->staging&&!d->settings_ui&&!d->pocket&&!d->screen_terminal&&
+    return r->motion_style!=2&&r->plots.carry_allowed&&!r->staging&&!d->settings_ui&&!d->pocket&&!d->screen_terminal&&
         d->display.state==DESK_DISPLAY_ACTIVE&&!d->home.panel&&!d->clock_notice_visible&&
         *id&&strpbrk(text,"0123456789")&&strlen(text)<DIGIT_BYTES&&!strstr(id,"password")&&
-        !strstr(id,"pair-code")&&!strstr(id,"input")&&!strstr(id,"editor");
+        !strstr(id,"pair-code")&&!strstr(id,"editor")&&!strstr(id,"keyboard")&&!strstr(id,"text-input")&&strcmp(id,"input");
 }
 static void digit_update(Desk *d,Renderer *r,lv_obj_t *label,const cJSON *node,int width,const char *prior){
     const char *id=dj_str(node,"id",""),*text=dj_str(node,"text","");
@@ -176,13 +176,13 @@ static const char *digit_previous(Desk *d,Renderer *r,const cJSON *node){
         if(!strcmp(id,dj_str(n,"id",""))&&dj_num(n,"fontSize",20)==dj_num(node,"fontSize",20))return dj_str(n,"text",NULL);
     return NULL;
 }
-static int digit_advance(DigitBank *bank,uint64_t sample,int hz,int synced){
+static int digit_advance(DigitBank *bank,uint64_t sample,int hz,int synced,int style){
     if(!bank->count||sample<bank->next)return 0;
     int painted=0;
     for(int i=bank->count-1;i>=0;i--){
         DigitRoll *v=bank->slots[i];
         if(v->start>=sample)continue;
-        float u=(float)(sample-v->start)/DIGIT_MS;
+        float u=(float)(sample-v->start)/motion_adjust_ms(DIGIT_MS,style,0);
         if(u>=1){
             painted=1;
             if(!*v->pending||!digit_prepare(v,v->target,v->pending)){
@@ -198,7 +198,6 @@ static int digit_advance(DigitBank *bank,uint64_t sample,int hz,int synced){
         area.y2=LV_MIN(area.y2,area.y1+lv_obj_get_style_text_font(v->label,LV_PART_MAIN)->line_height-1);
         lv_obj_invalidate_area(v->label,&area);painted=1;
     }
-    if(hz<=0||hz>DSC_PANEL_HZ)hz=DSC_PANEL_HZ;
-    bank->next=sample+(synced&&hz==DSC_PANEL_HZ?3:1000/hz-(synced?2:0));
+    bank->next=motion_data_next(bank->start,sample,hz,synced);
     return painted;
 }

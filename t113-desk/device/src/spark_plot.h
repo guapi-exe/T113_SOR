@@ -16,6 +16,9 @@ static int plot_points(const cJSON *n,int w,int h,SparkPoint *points){
     const cJSON *values=dj_get(n,"values"),*xs=dj_get(n,"xValues"),*v;
     int count=cJSON_GetArraySize(values),i=0;if(count>512)return 0;
     PlotKind kind=plot_kind(n);
+    if(kind==PLOT_RING){
+        points[0]=(SparkPoint){(float)(360*fmax(0,fmin(1,dj_num(n,"value",0)))),0};return 1;
+    }
     if(kind==PLOT_METER){
         double part=fmax(0,fmin(1,dj_num(n,"value",0)));
         points[0]=(SparkPoint){part>0?(float)LV_MAX(1,(int)(w*part)):0,0};return 1;
@@ -66,6 +69,18 @@ static void spark_draw(lv_event_t *e){
     if(lv_event_get_code(e)!=LV_EVENT_DRAW_MAIN||!p->count)return;
     lv_area_t box,clip;lv_obj_get_coords(p->object,&box);
     if(!_lv_area_intersect(&clip,&box,lv_event_get_param(e)))return;
+    if(p->kind==PLOT_RING){
+        int r=LV_MIN(p->width,p->height)/2;
+        if(r<1)return;
+        int cx=box.x1+p->width/2,cy=box.y1+p->height/2;
+        int deg=LV_MIN(360,(int)lroundf(p->points[0].x));
+        lv_draw_arc_dsc_t pen;lv_draw_arc_dsc_init(&pen);
+        pen.width=LV_MIN(r,p->stroke);pen.color=p->track;pen.opa=p->opacity;
+        lv_draw_arc(cx,cy,r,0,360,&clip,&pen);
+        pen.color=p->color;pen.rounded=deg<360;
+        if(deg>0)lv_draw_arc(cx,cy,r,deg==360?0:270,deg==360?360:(270+deg)%360,&clip,&pen);
+        return;
+    }
     if(p->kind==PLOT_METER){
         dense_box(&clip,box.x1,box.y1,p->width,p->height,p->track,p->radius,p->opacity,0);
         dense_box(&clip,box.x1,box.y1,(int)lroundf(p->points[0].x),p->height,p->color,p->radius,p->opacity,0);
@@ -124,7 +139,7 @@ static void spark_update(Desk *d,Renderer *r,lv_obj_t *obj,const cJSON *n);
 static void spark_create(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n,int x,int y,int w,int h,
                          lv_color_t fg,lv_color_t bg,int radius,int opacity){
     SparkBank *bank=&r->plots;PlotKind kind=plot_kind(n);
-    int capacity=kind==PLOT_METER?1:kind==PLOT_BARS?SPARK_LIVE:512;
+    int capacity=(kind==PLOT_METER||kind==PLOT_RING)?1:kind==PLOT_BARS?SPARK_LIVE:512;
     SparkPlot *p=calloc(1,sizeof(*p)+(size_t)capacity*sizeof(SparkPoint));if(!p)return;
     p->bank=bank;p->id=spark_id(n);p->kind=kind;p->width=w;p->height=h;
     p->points=(SparkPoint*)(p+1);p->capacity=capacity;
@@ -149,7 +164,7 @@ static void spark_create(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n,int
 static void spark_update(Desk *d,Renderer *r,lv_obj_t *obj,const cJSON *n){
     SparkPlot *p=lv_obj_get_user_data(obj);if(!p)return;
     SparkBank *bank=p->bank;
-    int animate=!d->headless&&r->active&&!r->motion.preparing&&d->display.state==DESK_DISPLAY_ACTIVE;
+    int animate=r->motion_style!=2&&!d->headless&&r->active&&!r->motion.preparing&&d->display.state==DESK_DISPLAY_ACTIVE;
     if(animate&&r->rebase){
         /* Begin where the cached expand ended, not at an unrelated chart
          * that occupied this LVGL slot on the last page. */
@@ -201,12 +216,14 @@ static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int syn
         if(sample<=p->start)continue;
         if(p->kind!=PLOT_LINE){
             lv_area_t area;lv_obj_get_coords(p->object,&area);
-            float phase=(float)(sample-p->start)/METER_DURATION_MS;
+            float phase=(float)(sample-p->start)/motion_adjust_ms(METER_DURATION_MS,r->motion_style,0);
             SparkPoint next[SPARK_LIVE];int count=spark_sample(p->slide,phase,next);
             if(phase>=1)spark_stop(p);
             int first=count,last=-1,top=p->height;
             for(int j=0;j<count;j++){
-                if(p->kind==PLOT_METER){
+                if(p->kind==PLOT_RING){
+                    if(lroundf(p->points[j].x)==lroundf(next[j].x))continue;
+                }else if(p->kind==PLOT_METER){
                     int a=(int)lroundf(p->points[j].x),b=(int)lroundf(next[j].x);
                     if(a==b)continue;
                     /* Cover the rounded cap, including a transition to zero. */
@@ -230,7 +247,7 @@ static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int syn
         int top=p->height,bottom=0;
         float first=p->points[0].x,last=p->points[p->count-1].x;
         spark_bounds(p,&top,&bottom);
-        float phase=(float)(sample-p->start)/SPARK_DURATION_MS;
+        float phase=(float)(sample-p->start)/motion_adjust_ms(SPARK_DURATION_MS,r->motion_style,0);
         p->count=spark_sample(p->slide,phase,p->points);
         spark_bounds(p,&top,&bottom);
         if(phase>=1)spark_stop(p);
@@ -244,7 +261,7 @@ static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int syn
         area.y1+=top;
         lv_obj_invalidate_area(p->object,&area);painted=1;
     }
-    if(painted)lv_refr_now(r->display);
+    if(painted)r->ui_pending|=UI_PLOT;
     uint64_t work=desk_millis()-start;
     if(work>bank->work)bank->work=work;
     if(painted){
@@ -256,10 +273,6 @@ static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int syn
         bank->last_work=bank->work;bank->completed++;return painted;
     }
     if(sample<=bank->start)return painted;
-    if(hz<1||hz>DSC_PANEL_HZ)hz=DSC_PANEL_HZ;
-    uint64_t frame=(sample-bank->start)*hz/1000+1;
-    bank->next=bank->start+(frame*1000+hz-1)/hz;
-    /* An actual vsync may arrive slightly before a rounded deadline. */
-    if(synced)bank->next=hz==DSC_PANEL_HZ?sample+3:bank->next-2;
+    bank->next=motion_data_next(bank->start,sample,hz,synced);
     return painted;
 }

@@ -100,14 +100,18 @@ static void check_energy(BatLimits ok)
     CHECK(cJSON_IsTrue(cJSON_GetObjectItem(j,"powerConnected")));
     CHECK(cJSON_IsFalse(cJSON_GetObjectItem(j,"temperatureVerified")));
     CHECK(!cJSON_GetObjectItem(j,"batteryTemperatureC"));
+    CHECK(cJSON_GetObjectItem(j,"ntcEstimatedC") && cJSON_GetObjectItem(j,"ntcEstimatedC")->valuedouble==24.3);
+    CHECK(bat_view(&s,0).temp_estimated && !bat_view(&s,3501).temp_estimated);
+    CHECK(bat_cell_temperature(59)==233);
     CHECK(cJSON_GetObjectItem(j,"batteryPercent")->valueint>50);
     CHECK(cJSON_GetObjectItem(j,"chargeMw")->valueint==2300);cJSON_Delete(j);
     bat_observe(&s,&g,26000,0,1,0,1,80,13);
     j=bat_snapshot(&s,100);
     CHECK(cJSON_IsTrue(cJSON_GetObjectItem(j,"temperatureVerified")));
+    CHECK(!cJSON_GetObjectItem(j,"ntcEstimatedC"));
     CHECK(cJSON_GetObjectItem(j,"batteryTemperatureC")->valueint==24);cJSON_Delete(j);
     j=bat_snapshot(&s,3501);
-    CHECK(!cJSON_GetObjectItem(j,"batteryTemperatureC") && !cJSON_GetObjectItem(j,"batteryPercent"));
+    CHECK(!cJSON_GetObjectItem(j,"batteryTemperatureC") && !cJSON_GetObjectItem(j,"ntcEstimatedC") && !cJSON_GetObjectItem(j,"batteryPercent"));
     CHECK(!cJSON_GetObjectItem(j,"effectiveBrightness") && cJSON_GetObjectItem(j,"brightnessCap")->valueint==8);
     CHECK(cJSON_GetObjectItem(j,"requestedBrightness")->valueint==80);cJSON_Delete(j);
     /* The control side already granted an increase; a new thermal event
@@ -130,6 +134,11 @@ static void check_energy(BatLimits ok)
     g=(BatGuard){0};s.reg[0x15]=0;
     bat_observe(&s,&g,30000,0,1,0,1,80,8);
     CHECK(s.guard.unsafe && !bat_view(&s,0).temp_verified && s.ntc==BAT_GUARD_NTC_INVALID);
+    CHECK(!bat_view(&s,0).temp_estimated);
+    g=(BatGuard){0};s.reg[0x15]=59;s.reg[9]=4;
+    bat_observe(&s,&g,31000,0,1,0,0,80,8);
+    CHECK(!bat_view(&s,0).temp_estimated && bat_view(&s,0).temperature_dc==DESK_BATTERY_TEMP_UNKNOWN);
+    s.reg[9]=0;
     g=(BatGuard){0};s.reg[0x15]=62;s.power=0;s.phase=0;s.charge_ma=0;
     for(int i=1;i<=40;i++)bat_observe(&s,&g,1000ull*i,0,0,0,0,80,35);
     j=bat_snapshot(&s,0);
@@ -151,7 +160,14 @@ int main(void)
     CHECK(!bat_parse_limits("{\"fixed5vSupply\":true,\"packContinuousChargeMa\":2000}").source_ma);
     Chip z=connected(); BatControl ctrl={0};
     BatSample s=simulate(&z,&ctrl,unknown,1,60);
-    CHECK(s.input_limit==500 && z.writes==z.adc && z.rises==0);
+    CHECK(s.input_limit==500 && z.writes==z.adc+1 && !z.rises && !z.wd);
+    CHECK(s.charge_limit==1500 && z.r[2]==25 && s.reg[2]==25);
+    z.r[2]=0xa2;z.r[9]=0x80;
+    s=simulate(&z,&ctrl,unknown,61,61);
+    CHECK(z.r[2]==0x99 && s.charge_limit==1500 && z.r[0]==4 && !z.rises && !z.wd);
+    z.r[9]=0;z.r[2]=0x8a;
+    s=simulate(&z,&ctrl,unknown,62,65);
+    CHECK(z.r[2]==0x8a && s.charge_limit==600 && !z.rises);
     check_report(&s);
     /* A previous charged session must not carry an allowance into an
      * unqualified installation. Do not lift a stricter hardware limit. */

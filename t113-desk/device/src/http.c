@@ -2,6 +2,7 @@
 #include "desk_music.h"
 #include "pocket.h"
 #include "desk_weather.h"
+#include "desk_links.h"
 #include "screen_terminal.h"
 #include "update_sha256.h"
 #include "desk_clock.h"
@@ -296,8 +297,8 @@ static int computer_sample(Desk *d,const cJSON *body){
     if(dj_num(body,"memoryUsedMiB",0)>dj_num(body,"memoryTotalMiB",0)||
        dj_num(body,"vramUsedMiB",0)>dj_num(body,"vramTotalMiB",0))return 0;
     cJSON *sample=dj_clone(body);if(!sample)return 0;
-    if(!d->computer)desk_notify(d,"电脑已连接","电脑性能数据已开始更新",0);
-    cJSON_Delete(d->computer);d->computer=sample;d->computer_at=desk_millis();return 1;
+    if(!d->computer)desk_notify_from(d,DSC_MSG_PC,"电脑已连接","电脑性能数据已开始更新",0);
+    cJSON_Delete(d->computer);d->computer=sample;d->computer_at=desk_millis();desk_card_invalidate_auto(d,"pc-monitor");return 1;
 }
 #include "mobile_cast.inc"
 #include "device_hub.inc"
@@ -322,10 +323,36 @@ static void route(Desk *d,Client *c){
     if(!authorized(d,c)){error_response(c,401,"A valid configured pairing token is required");return;}
     note_management(d,c);
     if(!strcmp(c->path,"/v1/desk-hub")){hub_route(d,c);return;}
+    if(!strcmp(c->path,"/v1/appearance/wallpaper")||!strncmp(c->path,"/v1/appearance/card/",20)){
+        if(c->origin){error_response(c,403,"Paired app only");return;}
+        if(strcmp(c->method,"GET")){
+            if(strcmp(c->method,"PUT")||!c->json_body||c->expected-c->header>132u*1024){error_response(c,400,"Invalid wallpaper request");return;}
+            body=dj_parse(c->input+c->header);
+            if(!cJSON_IsObject(body)){cJSON_Delete(body);error_response(c,400,"Expected object");return;}
+        }
+        int code=400;
+        result=!strncmp(c->path,"/v1/appearance/card/",20)?desk_card_wall_exchange(d,c->path+20,body,&code,error):
+            desk_wall_exchange(d,body,&code,error);
+        cJSON_Delete(body);
+        if(result)response(c,code,result);else error_response(c,code,error);
+        return;
+    }
+    if(!strcmp(c->path,"/v1/links")){
+        if(c->origin){error_response(c,403,"Paired app only");return;}
+        if(strcmp(c->method,"GET")){
+            if(strcmp(c->method,"POST")||!c->json_body||c->expected-c->header>48u*1024){error_response(c,400,"Invalid card service command");return;}
+            body=dj_parse(c->input+c->header);
+            if(!cJSON_IsObject(body)){cJSON_Delete(body);error_response(c,400,"Expected object");return;}
+        }
+        int status;result=desk_links_exchange(d,body,&status);cJSON_Delete(body);
+        if(result)response(c,status,result);
+        else error_response(c,status,status==409?"Configuration changed or command pending":status==500?"Settings not saved":"Invalid or unsupported card service");
+        return;
+    }
     if(!strcmp(c->path,"/v1/music")){
         if(c->origin||strcmp(c->method,"PUT")||!c->json_body||c->expected-c->header>96u*1024){error_response(c,400,"Invalid music sample");return;}
         body=dj_parse(c->input+c->header);result=desk_music_exchange(d,body);cJSON_Delete(body);
-        if(result)response(c,200,result);else error_response(c,409,"Music source inactive or invalid");return;
+        if(result){desk_card_invalidate_auto(d,"music");response(c,200,result);}else error_response(c,409,"Music source inactive or invalid");return;
     }
     if(!strcmp(c->path,"/v1/pocket")){
         if(c->origin){error_response(c,403,"Paired app only");return;}
@@ -407,18 +434,20 @@ static void route(Desk *d,Client *c){
         if(c->origin||!c->json_body||c->expected-c->header>16384){error_response(c,400,"Clock actions require bounded application/json without browser Origin");return;}
         body=dj_parse(c->input+c->header);
         int status=desk_clock_action(d->clock,body,desk_millis(),(int64_t)time(NULL),dj_str(d->settings,"timeZone","UTC"),&result,error);
-        cJSON_Delete(body);if(status==200){char ignored[DESK_ERR];desk_clock_notice_poll(d);desk_render(d,ignored);response(c,status,result);}else{cJSON_Delete(result);error_response(c,status,error);}return;
+        cJSON_Delete(body);if(status==200){char ignored[DESK_ERR];desk_clock_notice_poll(d);desk_card_invalidate(d,"clock");desk_render(d,ignored);response(c,status,result);}else{cJSON_Delete(result);error_response(c,status,error);}return;
     }
     if(!strcmp(c->method,"POST")&&!strcmp(c->path,"/v1/notes/actions")){
         if(c->origin||!c->json_body||c->expected-c->header>16384){error_response(c,400,"Notes actions require bounded JSON");return;}
         body=dj_parse(c->input+c->header);int status=desk_notes_action(d,body,error);cJSON_Delete(body);
-        if(status==200){char ignored[DESK_ERR];desk_render(d,ignored);response(c,200,desk_notes_snapshot(d));}else error_response(c,status,error);return;
+        if(status==200){char ignored[DESK_ERR];desk_card_invalidate(d,"notes");desk_render(d,ignored);response(c,200,desk_notes_snapshot(d));}else error_response(c,status,error);return;
     }
     if(!strcmp(c->method,"GET")){
         if(!strcmp(c->path,"/v1/state"))result=desk_state(d);
         else if(!strcmp(c->path,"/v1/clock"))result=desk_clock_snapshot(d->clock,desk_millis(),(int64_t)time(NULL),dj_str(d->settings,"timeZone","UTC"));
         else if(!strcmp(c->path,"/v1/notes"))result=desk_notes_snapshot(d);
+        else if(!strcmp(c->path,"/v1/cards/metrics"))result=desk_card_metrics(d);
         else if(!strcmp(c->path,"/v1/diagnostics"))result=desk_diagnostics(d);
+        else if(!strcmp(c->path,"/v1/battery"))result=desk_battery_status();
         else if(!strcmp(c->path,"/v1/system")){
             result=cJSON_CreateObject();cJSON_AddItemToObject(result,"system",dj_clone(dj_get(d->data,"system")));
             cJSON_AddStringToObject(result,"deviceId",desk_management_id());cJSON_AddStringToObject(result,"version",DESK_VERSION);
@@ -568,7 +597,7 @@ int desk_http_run(Desk *d,volatile int *stopping,char *error){
         else if(desk_pocket_playing(d))timeout.tv_usec=1500;
         else if(scanout>=0)timeout.tv_usec=6000;
         else if(desk_renderer_animating(d))timeout.tv_usec=1000;
-        else timeout.tv_usec=(d->notice_start||d->clock_notice_visible)?2000:10000;
+        else timeout.tv_usec=(d->notice_start||d->clock_notice_visible)?2000:1000*desk_renderer_wait_ms(d,10);
         rc=select((int)maximum+1,&readfds,&writefds,NULL,&timeout);if(rc<0){if(pending())continue;goto fail;}if(!rc)continue;
         if(FD_ISSET(listener,&readfds)){socket_t fd=accept(listener,NULL,NULL);if(fd!=BAD_SOCKET){for(i=0;i<CLIENTS;i++)if(clients[i].fd==BAD_SOCKET)break;if(i==CLIENTS||!nonblocking(fd))close_socket(fd);else{Client *c=clients+i;c->fd=fd;c->capacity=HEADER_LIMIT;c->input=(char*)calloc(c->capacity+1,1);c->deadline=now+5000;if(!c->input)client_close(c);}}}
         for(i=0;i<CLIENTS;i++){Client *c=clients+i;if(c->fd==BAD_SOCKET)continue;

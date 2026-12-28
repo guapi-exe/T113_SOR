@@ -4,6 +4,7 @@
 #include "desk.h"
 #include "native_g2d.h"
 #include "motion_timing.h"
+#include "expand_motion.h"
 #include "touch_motion.h"
 #include "home_layout.h"
 #include <stdbool.h>
@@ -58,7 +59,7 @@ typedef struct Backend {
     uint64_t spare_after;
     pthread_t player;
     pthread_mutex_t playback_lock;
-    int player_valid,stop,finished,expedite;
+    int player_valid,stop,finished,expedite,expand_reverse;
     int batch_disabled;
     unsigned long carousel_mapping;
     g2d_image_enh mapped_carousel[3],mapped_source[2];
@@ -853,6 +854,7 @@ static void *play_frames(void *context){
     int synchronized=vsync_events(b,1);
     uint64_t accelerated_at=0;
     double initial_phase=0,initial_slope=0,launch_offset=0;
+    double expand_phase=0,expand_time=0;
     const unsigned finish_ms=b->drag_native?22:50;
     for(;;){
         uint64_t timestamp=0;
@@ -864,7 +866,7 @@ static void *play_frames(void *context){
         uint64_t now=desk_millis();
         if(!timestamp&&now<due){desk_sleep((unsigned)(due-now));continue;}
         pthread_mutex_lock(&b->playback_lock);
-        int stopping=b->stop,shorten=b->expedite;
+        int stopping=b->stop,shorten=b->expedite,reverse=b->expand_reverse;
         pthread_mutex_unlock(&b->playback_lock);
         if(stopping)break;
         double elapsed=timestamp?(double)(timestamp-t.start*UINT64_C(1000000))/1000000.0:(double)(now-t.start);
@@ -884,6 +886,12 @@ static void *play_frames(void *context){
         if(accelerated_at){
             double u=fmin(1.0,(double)(now-accelerated_at)/finish_ms);
             progress=initial_phase+(1-initial_phase)*u*(initial_slope+(1-initial_slope)*u);
+        }
+        /* The layer bindings remain fixed. Walk the very same crop and alpha
+         * curve backwards, starting at the last successfully submitted pose. */
+        if(t.effect==DESK_LAYER_EXPAND&&b->expand_staged){
+            progress=motion_expand_step(expand_phase,elapsed-expand_time,t.duration,t.opening,reverse,shorten?finish_ms:0);
+            expand_time=elapsed;
         }
         double left=1.0-progress,mix=t.linear?progress:1.0-left*left;
         /* Follow a slow drag without launching at twice the mean speed.
@@ -930,7 +938,11 @@ static void *play_frames(void *context){
             result.pan_speed=(double)(x+y-last)/(now-previous);
         }
         result.frames++;result.x=x;result.y=y;result.end=previous=now;
-        if(progress>=1.0)break;
+        if(t.effect==DESK_LAYER_EXPAND&&b->expand_staged){
+            expand_phase=progress;
+            result.opening=reverse?!t.opening:t.opening;
+            if(reverse?progress<=0:progress>=1)break;
+        }else if(progress>=1.0)break;
         due=motion_next(t.start,now);
     }
     if(synchronized)vsync_events(b,0);
@@ -952,7 +964,7 @@ int desk_g2d_play(void *backend,const DeskLayerTransition *transition){
         if(b->expand_staged!=EXPAND_OPEN||b->base_pending||a.width<32||a.height<32||
            (a.x&1)||a.x<12||a.y<12||a.x+a.width>b->width-12||a.y+a.height>b->height-12)return 0;
     }
-    b->transition=*transition;b->finished=b->stop=b->expedite=0;b->tab_phase=0;
+    b->transition=*transition;b->finished=b->stop=b->expedite=b->expand_reverse=0;b->tab_phase=0;
     if(b->drag_sync){vsync_events(b,0);b->drag_sync=0;}
     if(b->transition.carousel&&(b->carousel[0].fd<0||b->carousel[1].fd<0||b->overlay.channel!=0))b->transition.carousel=0;
     if(b->transition.effect==DESK_LAYER_GRID&&!b->drag_native)b->transition.effect=DESK_LAYER_FADE;
@@ -986,6 +998,26 @@ double desk_g2d_tab_phase(void *backend){
     double phase=b->tab_phase;
     pthread_mutex_unlock(&b->playback_lock);
     return phase;
+}
+int desk_g2d_target_expand(void *backend,int opening){
+    Backend *b=backend;
+    if(!b||!b->player_valid||!b->expand_staged||b->transition.effect!=DESK_LAYER_EXPAND)return 0;
+    pthread_mutex_lock(&b->playback_lock);
+    int active=!b->finished&&!b->stop;
+    if(active){b->expand_reverse=opening!=b->transition.opening;b->expedite=0;}
+    pthread_mutex_unlock(&b->playback_lock);
+    return active;
+}
+/* Called only after the final frame. Restore the original front as the
+ * scanout owner before thaw retires the floating layer. No pixel copy. */
+int desk_g2d_rebase_expand(void *backend,uint16_t **scanout){
+    Backend *b=backend;
+    if(!b||!b->player_valid||!b->expand_staged||b->transition.effect!=DESK_LAYER_EXPAND)return 0;
+    desk_g2d_stop(b);
+    if(b->timing.failed||b->timing.opening==b->transition.opening)return 0;
+    Buffer retired=b->screen;b->screen=b->frozen;b->frozen=retired;
+    b->base.info.fb.fd=b->screen.fd;b->base_pending=1;*scanout=b->screen.map;
+    return 1;
 }
 void desk_g2d_expedite(void *backend){
     Backend *b=backend;if(!b||!b->player_valid)return;

@@ -21,6 +21,8 @@ static void matches_rebuild(Desk *d,const cJSON *scene,const char *dir,const cha
     CHECK(partial&&partial==full,label);remove(a);remove(b);
 }
 static void test_curves(void){
+    CHECK(motion_data_next(100,132,30,1)==165,"an early vblank cannot advance the same frame twice");
+    CHECK(motion_data_next(100,151,60,0)==167,"missed data frames do not shift future deadlines");
     SparkPoint old[]={{0,30},{25,7},{61,84},{100,15}};
     SparkPoint next[]={{0,7},{32,84},{58,15},{100,44}};
     SparkPoint out[SPARK_PATH];SparkTween s;
@@ -137,13 +139,28 @@ static void test_digits(Desk *d,const char *dir){
         "{\"id\":\"time\",\"type\":\"text\",\"text\":\"12:59:59\",\"align\":\"center\",\"x\":8,\"y\":22,\"width\":304,\"height\":66,\"fontSize\":38},"
         "{\"id\":\"value-cpu\",\"type\":\"text\",\"text\":\"99%\",\"align\":\"right\",\"x\":8,\"y\":124,\"width\":302,\"height\":62,\"fontSize\":44}]}");
     d->headless=0;cJSON *time=dj_get(scene,"nodes")->child,*cpu=time->next;
+    cJSON *meter=dj_parse("{\"type\":\"progress\",\"id\":\"cpu-bar\",\"x\":10,\"y\":205,\"width\":300,\"height\":8,\"value\":0.35}");
+    cJSON_AddItemToArray(dj_get(scene,"nodes"),meter);
     CHECK(desk_renderer_scene(d,scene,error)&&!moving_labels(d),"no rolling on first paint");
     unsigned long initial=frame_hash(d,dir);
+    dj_set(meter,"value",cJSON_CreateNumber(1));
     dj_set(time,"text",cJSON_CreateString("13:00:00"));dj_set(cpu,"text",cJSON_CreateString("100%"));
     CHECK(desk_renderer_scene(d,scene,error)&&moving_labels(d)==2&&!desk_renderer_animating(d),"moving readouts leave navigation available");
     CHECK(initial==frame_hash(d,dir),"first rolling frame matches old static labels");
+    cJSON *a=desk_renderer_status(d);
     desk_sleep(76);desk_renderer_poll(d);unsigned long middle=frame_hash(d,dir);
+    cJSON *b=desk_renderer_status(d);
+    CHECK(dj_num(b,"uiPresents",0)==1+dj_num(a,"uiPresents",0)&&dj_num(b,"uiMerged",0)==1+dj_num(a,"uiMerged",0),"numbers and meter share one display update");
+    cJSON_Delete(a);cJSON_Delete(b);
     CHECK(initial!=middle,"visible intermediate rolling frame");
+    /* Hold longer than both tweens. Input owns the display during the press,
+     * then number and graph must continue together instead of skipping to 100%. */
+    d->home.pressed=1;desk_renderer_poll(d);
+    desk_sleep(SPARK_DURATION_MS+25);desk_renderer_poll(d);
+    CHECK(middle==frame_hash(d,dir),"touch hold keeps the visible data frame stable");
+    d->home.pressed=0;desk_renderer_poll(d);
+    CHECK(moving_labels(d)==2&&active_plots(d)==1,"release resumes both data animations without spending the hold time");
+    middle=frame_hash(d,dir);
     dj_set(cpu,"text",cJSON_CreateString("40%"));CHECK(desk_renderer_scene(d,scene,error),"new value during a roll");
     dj_set(cpu,"text",cJSON_CreateString("42%"));CHECK(desk_renderer_scene(d,scene,error)&&frame_hash(d,dir)==middle,"queued values do not rewind a reel");
     desk_sleep(DIGIT_MS+12);desk_renderer_poll(d);CHECK(moving_labels(d)==1,"coalesced to one trailing reading");

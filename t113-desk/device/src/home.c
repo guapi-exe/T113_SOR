@@ -26,7 +26,8 @@ static const HomePalette home_dark={
 static const HomePalette home_light={
     "#F5F5F7","#202124","#60646B","#FFFFFF","#DADCE0","#DCDDDF","#DFE0E4",
     "#D2D4D8","#E9EAED","#858A91","#D3D6DB","#777B82","#B2B5BB","#FFFFFF"};
-typedef struct { cJSON *nodes; double sx,sy,scale; unsigned serial; cJSON *actions; int offset; const HomePalette *palette; cJSON *inline_actions; } Canvas;
+#include "home_skin.inc"
+typedef struct { cJSON *nodes; double sx,sy,scale; unsigned serial; cJSON *actions; double offset; const HomePalette *palette; cJSON *inline_actions; int radius; } Canvas;
 static const Box dock={34,HOME_DOCK_TOP,956,78};
 static const int panels[]={MODE,STREAM,NETWORK,BRIGHTNESS,SOUND,SAVER,SETTINGS};
 static const char *controls[]={"模式","网络","亮度","声音","屏保","设置","副屏"};
@@ -42,9 +43,31 @@ static Box page_target(int count,int index){
     Box b={(HOME_W-count*PAGER_STEP)/2+index*PAGER_STEP,HOME_PAGER_Y-PAGER_STEP/2,PAGER_STEP,PAGER_STEP};
     return b;
 }
+/* One ordered list drives the sheet bounds, labels, wheel and touch. */
+typedef struct {
+    const char *id,*title,*setting;
+    int (*open)(Desk *,char *);
+} HomeMode;
+static const HomeMode home_modes[]={
+    {"home-mode-cards",   "卡片桌面",           "cards",   NULL},
+    {"home-mode-wired",   "USB 有线副屏",       "wired",   NULL},
+    {"home-mode-wireless","Wi-Fi 无线副屏",     "wireless",NULL},
+    {"home-mode-cast",    "无线投屏   ·   DLNA",NULL,      desk_tv_open},
+    {"home-mode-terminal","系统终端",           NULL,      desk_screen_terminal_open}
+};
+enum { HOME_MODE_COUNT=sizeof(home_modes)/sizeof(home_modes[0]) };
+static int mode_items(const HomeMode **items){
+    int n=0;
+    for(int i=0;i<HOME_MODE_COUNT;i++){
+        if(home_modes[i].open==desk_tv_open&&!desk_tv_supported())continue;
+        if(items)items[n]=&home_modes[i];
+        n++;
+    }
+    return n;
+}
 static int rows(int panel){
-    static const int count[]={0,7,0,0,1,2,0,11};
-    return count[panel]+(panel==MODE&&desk_tv_supported());
+    static const int count[]={0,0,0,0,1,2,0,11};
+    return panel==MODE?mode_items(NULL):count[panel];
 }
 static Box popup(int panel){
     if(panel==STREAM)return (Box){35,492,954,140};
@@ -74,7 +97,7 @@ static cJSON *node(Canvas *c,const char *type,const char *id,Box b,const char *c
     cJSON *n=cJSON_CreateObject();char local[32];
     if(!id){snprintf(local,sizeof(local),"home-%u",c->serial++);id=local;}
     cJSON_AddStringToObject(n,"id",id);cJSON_AddStringToObject(n,"type",type);
-    cJSON_AddNumberToObject(n,"x",lround(b.x*c->sx));cJSON_AddNumberToObject(n,"y",lround((b.y+c->offset)*c->sy));
+    cJSON_AddNumberToObject(n,"x",lround(b.x*c->sx));cJSON_AddNumberToObject(n,"y",floor((b.y+c->offset)*c->sy+.5));
     cJSON_AddNumberToObject(n,"width",lround(b.w*c->sx));cJSON_AddNumberToObject(n,"height",lround(b.h*c->sy));
     cJSON_AddStringToObject(n,"color",color);cJSON_AddItemToArray(c->nodes,n);return n;
 }
@@ -105,6 +128,7 @@ static Box front_box(Desk *d){return home_box(home_center_rect(!strcmp(dj_str(d-
 static const char *wifi_address(Desk *d){return d->direct.phase==DIRECT_READY?DIRECT_HOST:dj_str(dj_get(d->data,"system"),"ipAddress","");}
 /* Top row uses the same logical hit areas in both orientations.  The source
  * and charge state are independent: DATA can feed the panel without charging. */
+enum { BATTERY_CENTER_SHIFT=40 };
 static const Box header_data_wifi={850,0,55,82},header_battery={905,0,103,82};
 static int power_limited(const DeskBatteryView *b){
     return b->state!=DESK_BATTERY_NONE&&b->brightness_cap>0&&b->brightness_cap<100;
@@ -126,8 +150,7 @@ static void power_icon(Canvas *c,const DeskBatteryView *b,int known,Box box,cons
         cJSON_AddNumberToObject(fill,"radius",c->scale);
     }
 }
-static void power_header(Canvas *c,const DeskBatteryView *b){
-    int dark=c->palette==&home_dark;
+static void power_header(Canvas *c,const DeskBatteryView *b,int dark){
     char text[16];int known=power_percent(b,text);
     int charging=b->state==DESK_BATTERY_CHARGING,fault=b->state==DESK_BATTERY_FAULT;
     const char *color=fault?(dark?"#F0A4A0":"#A23C37"):
@@ -165,7 +188,10 @@ static const cJSON *usage_node(const cJSON *scene,const char *id){
         if(!strcmp(dj_str(n,"id",""),id))return n;
     return NULL;
 }
-static int tile_period(const char *id){return !strcmp(id,"period-7")||!strcmp(id,"period-30");}
+static int tile_period(const char *id){
+    return !strcmp(id,"period-7")||!strcmp(id,"period-30")||!strcmp(id,"period-1")||
+           !strcmp(id,"period-90")||!strcmp(id,"period-365");
+}
 static void usage_preview(Desk *d,Canvas *c,DeskCard *card,Box box,int front){
     int width=d->width,height=d->height;
     d->width=(int)lround(box.w*c->sx);int compact_ai=c->inline_actions&&card->builtin&&!strcmp(card->id,"ai-usage");
@@ -174,16 +200,20 @@ static void usage_preview(Desk *d,Canvas *c,DeskCard *card,Box box,int front){
     d->width=width;d->height=height;
     if(front){
         rect(c,(Box){box.x+1,box.y+1,box.w-2,box.h-2},21,dj_str(scene,"background",c->palette->paper));
-        const cJSON *nodes=dj_get(scene,"nodes");
+        if(c->nodes->child)desk_card_decorate(card,c->nodes->child->prev);
+        cJSON *nodes=dj_get(scene,"nodes");
         if(!c->actions && cJSON_GetArraySize(nodes)>48){
             label(c,NULL,(Box){box.x+18,box.y+box.h/2-22,box.w-36,44},dj_str(card->manifest,"name",card->id),24,c->palette->ink,"center");
             cJSON_Delete(scene);return;
         }
-        for(const cJSON *n=nodes?nodes->child:NULL;n;n=n->next){
+        /* desk_card_scene returns a private copy. Move its children into
+         * the composition instead of duplicating every value a second time. */
+        while(nodes&&nodes->child){
+            cJSON *n=cJSON_DetachItemViaPointer(nodes,nodes->child);
             int pocket=card->builtin&&!strcmp(card->id,"pocket");
-            int art=pocket?(int)dj_num(card->state,"art",3):-1;
-            if(art>=0&&art<PK_DEMOS&&!strcmp(dj_str(n,"id",""),"pocket-pad"))continue;
-            cJSON *copy=dj_clone(n);char id[128];
+            int art=pocket&&!*dj_str(card->settings,"dscBackground","")?(int)dj_num(card->state,"art",3):-1;
+            if(art>=0&&art<PK_DEMOS&&!strcmp(dj_str(n,"id",""),"pocket-pad")){cJSON_Delete(n);continue;}
+            cJSON *copy=n;char id[128];
             if(art>=0&&art<PK_DEMOS&&!strcmp(dj_str(n,"id",""),"pocket-banner")){
                 cJSON_AddBoolToObject(copy,"pocketArt",1);cJSON_AddBoolToObject(copy,"feature",1);
                 cJSON_AddNumberToObject(copy,"revision",art);
@@ -200,11 +230,12 @@ static void usage_preview(Desk *d,Canvas *c,DeskCard *card,Box box,int front){
             }
             cJSON_AddItemToArray(c->nodes,copy);
         }
-        const cJSON *actions=dj_get(scene,"actions");
+        cJSON *actions=dj_get(scene,"actions");
         cJSON *targets=compact_ai?c->inline_actions:c->actions;
-        for(const cJSON *a=actions?actions->child:NULL;a&&targets;a=a->next){
-            if(compact_ai&&!tile_period(dj_str(a,"id","")))continue;
-            cJSON *copy=dj_clone(a);
+        while(actions&&actions->child&&targets){
+            cJSON *a=cJSON_DetachItemViaPointer(actions,actions->child);
+            if(compact_ai&&!tile_period(dj_str(a,"id",""))){cJSON_Delete(a);continue;}
+            cJSON *copy=a;
             dj_set(copy,"x",cJSON_CreateNumber(box.x*c->sx+dj_num(a,"x",0)));
             dj_set(copy,"y",cJSON_CreateNumber(box.y*c->sy+dj_num(a,"y",0)));
             if(compact_ai){
@@ -319,9 +350,9 @@ static void draw_glance(Desk *d,Canvas *c){
     if(!*kind)return;
     /* Stable chrome outside deckStart/deckEnd: overlays cover it without moving
      * the carousel; reads use only in-memory service state. */
-    segment(c,35,530,989,530,1,c->palette->hairline);
+    surface(c,(Box){34,529,956,74},c->radius,c->palette->dock,c->palette->hairline);
     /* Pin the activity icon to a square in physical pixels even in a scaled preview. */
-    cJSON *glyph=node(c,"icon","home-glance-icon",(Box){0,0,0,0},c->palette->ink);
+    cJSON *glyph=node(c,"icon","home-glance-icon",(Box){0,0,0,0},c->palette->focus);
     double side=lround(32*c->scale);
     cJSON_SetNumberValue(dj_get(glyph,"x"),lround(61*c->sx-side/2));
     cJSON_SetNumberValue(dj_get(glyph,"y"),lround((568+c->offset)*c->sy-side/2));
@@ -338,9 +369,7 @@ static int panel_sleep_off(const Desk *d){
            !strcmp(dj_str(dj_get(d->settings,"idlePolicy"),"action","clock"),"off");
 }
 static void panel_text(Desk *d,int panel,int row,char out[96]){
-    static const char *modes[]={"卡片桌面","USB 有线副屏","Wi-Fi 无线副屏","系统终端","控制中心","通知中心","无线投屏   ·   DLNA","掌机游戏"};
-    if(panel==MODE)snprintf(out,96,"%s",modes[row==rows(panel)-1?7:desk_tv_supported()&&row>=3?(row==3?6:row-1):row]);
-    else if(panel==SOUND)snprintf(out,96,"麦克风     %s",d->audio_enabled?"开":"关");
+    if(panel==SOUND)snprintf(out,96,"麦克风     %s",d->audio_enabled?"开":"关");
     else if(panel==SAVER){
         if(row==0){
             const cJSON *policy=dj_get(d->settings,"idlePolicy");
@@ -350,6 +379,7 @@ static void panel_text(Desk *d,int panel,int row,char out[96]){
         else strcpy(out,panel_sleep_off(d)?"立即关屏":"立即进入屏保");
     }else out[0]=0;
 }
+static void ui_label(Canvas *c,const char *id,Box b,const char *s,int size,const char *color,const char *align);
 static void draw_panel(Desk *d,Canvas *c){
     int panel=d->home.panel,i;Box box=popup(panel);char value[96];
     surface(c,box,15,c->palette->paper,c->palette->edge);
@@ -405,12 +435,21 @@ static void draw_panel(Desk *d,Canvas *c){
         segment(c,mic.x,mic.y-5,mic.x+mic.w,mic.y-5,1,c->palette->edge);
         rect(c,mic,7,d->home.option==0?c->palette->selected:c->palette->paper);
         panel_text(d,panel,0,value);mic.x+=12;mic.w-=24;mic.y+=7;label(c,"home-sound-microphone",mic,value,18,c->palette->ink,"left");
+    }else if(panel==MODE){
+        const HomeMode *items[HOME_MODE_COUNT];int n=mode_items(items);
+        cJSON *focus=node(c,"rect","home-mode-focus",row_box(box,clamp(d->home.option,0,n-1)),c->palette->selected);
+        cJSON_AddNumberToObject(focus,"radius",7*c->scale);
+        cJSON_AddStringToObject(focus,"motion","selection");
+        for(i=0;i<n;i++){
+            Box r=row_box(box,i);r.x+=12;r.w-=24;
+            ui_label(c,items[i]->id,r,items[i]->title,18,c->palette->ink,"left");
+        }
+        label(c,"home-mode-hint",(Box){box.x+22,box.y+box.h-33,box.w-44,28},"返回桌面：长按左上角，或连续长按滚轮两次",14,c->palette->muted,"left");
     }else{
         for(i=0;i<rows(panel);i++){
             Box r=row_box(box,i);rect(c,r,7,i==d->home.option?c->palette->selected:c->palette->paper);
             panel_text(d,panel,i,value);r.x+=12;r.w-=24;r.y+=7;label(c,NULL,r,value,18,c->palette->ink,"left");
         }
-        if(panel==MODE)label(c,NULL,(Box){box.x+22,box.y+box.h-33,box.w-44,28},"返回桌面：长按左上角，或连续长按滚轮两次",14,c->palette->muted,"left");
     }
 }
 static void portrait_neighbor(Desk *d,Canvas *c,const cJSON *ids,int index,int count,int right,HomeUpright p){
@@ -499,16 +538,18 @@ cJSON *desk_tv_scene(Desk *d){
 cJSON *desk_home_scene(Desk *d){
     cJSON *scene=cJSON_CreateObject(),*ids=desk_card_order(d);
     Canvas c={cJSON_AddArrayToObject(scene,"nodes"),d->width/1024.,d->height/768.,0,0,NULL};
-    c.palette=!strcmp(dj_str(d->settings,"theme","dark"),"light")?&home_light:&home_dark;
+    HomeSkin skin;c.palette=home_skin(d,&skin);c.radius=skin.radius;
     c.actions=cJSON_AddArrayToObject(scene,"actions");
     int count=cJSON_GetArraySize(ids),index=active_index(ids,dj_str(d->settings,"activeCardId","")),i;
     int upright=d->height>d->width;HomeUpright p=home_upright(d->width,d->height);
     if(upright)c.sy=c.sx;
     c.scale=fmin(c.sx,c.sy);d->home.audio_visible=0;
     cJSON_AddNumberToObject(scene,"width",d->width);cJSON_AddNumberToObject(scene,"height",d->height);cJSON_AddStringToObject(scene,"background",c.palette->page);
+    rect(&c,(Box){34,60,19,3},1,c.palette->focus);
     label(&c,"home-brand",(Box){34,22,68,48},"DSC",27,c.palette->ink,"left");
     DeskBatteryView battery=desk_battery_view();
     int fitted=battery.state!=DESK_BATTERY_NONE;
+    int shift=fitted?BATTERY_CENTER_SHIFT:0;
     {
         struct tm local;char date[80]="等待时间同步",time_text[16]="--:--";
         static const char *week[]={"日","一","二","三","四","五","六"};
@@ -516,17 +557,21 @@ cJSON *desk_home_scene(Desk *d){
             snprintf(date,sizeof(date),"%d 年 %d 月 %d 日  ·  星期%s",local.tm_year+1900,local.tm_mon+1,local.tm_mday,week[local.tm_wday]);
             snprintf(time_text,sizeof(time_text),"%02d:%02d",local.tm_hour,local.tm_min);
         }
-        label(&c,"home-header-date",(Box){112,32,430,34},date,18,c.palette->muted,"left");
+        label(&c,"home-header-date",(Box){112,32,430-shift,34},date,18,c.palette->muted,"left");
         if(fitted)cJSON_AddBoolToObject(scene,"batteryHeader",1);
         label(&c,"home-header-time",fitted?(Box){773,26,77,43}:(Box){752,22,172,48},time_text,fitted?24:27,c.palette->ink,"right");
     }
     int grid=grid_mode(d)&&count>0;
-    label(&c,"home-notifications",(Box){558,31,108,36},"通知",18,c.palette->ink,"center");
-    if(d->unread)rect(&c,(Box){638,33,8,8},4,!strcmp(dj_str(d->settings,"theme","dark"),"dark")?"#8FC6FF":"#176BC0");
-    rect(&c,(Box){670,34,1,23},0,c.palette->edge);
-    label(&c,"home-controls",(Box){678,31,fitted?95:125,36},"控制中心",18,c.palette->ink,"center");
+    d->home.notice_revision=d->notice_revision;
+    char inbox[24]="通知";
+    if(d->unread)snprintf(inbox,sizeof(inbox),"通知 %u",(unsigned)d->unread);
+    svg_icon(&c,"bell",(Box){568-shift,33,23,23},d->unread?c.palette->focus:c.palette->muted);
+    label(&c,"home-notifications",(Box){599-shift,31,70,36},inbox,18,c.palette->ink,"left");
+    rect(&c,(Box){670-shift,34,1,23},0,c.palette->outline);
+    svg_icon(&c,"layout-grid",(Box){688-shift,34,21,21},c.palette->muted);
+    label(&c,"home-controls",(Box){718-shift,31,92,36},"控制中心",18,c.palette->ink,"left");
     icon(&c,NETWORK,fitted?header_data_wifi.x+header_data_wifi.w/2:973,43,*wifi_address(d)?c.palette->ink:c.palette->offline);
-    if(fitted)power_header(&c,&battery);
+    if(fitted)power_header(&c,&battery,strcmp(dj_str(d->settings,"theme","dark"),"light")!=0);
     if(*d->home.notice)label(&c,"home-notice",(Box){100,86,824,56},d->home.notice,17,c.palette->muted,"center");
     c.serial=300;
     cJSON_AddNumberToObject(scene,"deckStart",cJSON_GetArraySize(c.nodes));
@@ -547,7 +592,7 @@ cJSON *desk_home_scene(Desk *d){
         preview(d,&c,desk_find(d,cJSON_GetArrayItem(ids,wrap(index-1,count))->valuestring),home_box(home_side_rect(0,0)),0);}
     if(!upright&&count>1){surface(&c,home_box(home_side_rect(1,1)),18,c.palette->paper,c.palette->hairline);
         preview(d,&c,desk_find(d,cJSON_GetArrayItem(ids,wrap(index+1,count))->valuestring),home_box(home_side_rect(1,0)),0);}
-    Box front=upright?home_box(home_upright_face(p)):front_box(d);surface(&c,front,22,c.palette->paper,c.palette->edge);
+    Box front=upright?home_box(home_upright_face(p)):front_box(d);surface(&c,front,c.radius,c.palette->paper,c.palette->edge);
     preview(d,&c,count?desk_find(d,cJSON_GetArrayItem(ids,index)->valuestring):NULL,front,1);
     if(upright){
         if(count>2)portrait_neighbor(d,&c,ids,index,count,0,p);
@@ -561,17 +606,17 @@ cJSON *desk_home_scene(Desk *d){
     c.serial=600;
     if(d->home.panel!=STREAM&&count>1&&count<=PAGER_LIMIT)for(i=0;i<count;i++){
         Box hit=page_target(count,i);int width=i==index?22:6;
-        rect(&c,(Box){hit.x+(hit.w-width)/2,HOME_PAGER_Y-3,width,6},3,i==index?c.palette->ink:c.palette->dot);
+        rect(&c,(Box){hit.x+(hit.w-width)/2,HOME_PAGER_Y-3,width,6},3,i==index?c.palette->focus:c.palette->dot);
     }
     if(d->home.panel!=STREAM&&count>PAGER_LIMIT){char pos[32];snprintf(pos,sizeof(pos),"%d / %d",index+1,count);label(&c,NULL,(Box){387,HOME_PAGER_Y-19,250,38},pos,16,c.palette->muted,"center");}
     if(!grid)draw_glance(d,&c);
     cJSON_AddNumberToObject(scene,"dockStart",cJSON_GetArraySize(c.nodes));c.serial=900;
     cJSON_AddNumberToObject(scene,"dockSelection",d->home.dock);
-    surface(&c,dock,17,c.palette->dock,c.palette->hairline);
+    surface(&c,dock,c.radius,c.palette->dock,c.palette->hairline);
     {
         Box b=cell(dock_index(d->home.dock));
         cJSON *focus=node(&c,"rect","home-dock-focus",(Box){b.x+5,b.y+5,b.w-10,b.h-10},c.palette->selected);
-        cJSON_AddNumberToObject(focus,"radius",12*c.scale);cJSON_AddNumberToObject(focus,"opacity",d->home.dock?1:0);
+        cJSON_AddNumberToObject(focus,"radius",(c.radius-5)*c.scale);cJSON_AddNumberToObject(focus,"opacity",d->home.dock?1:0);
     }
     for(i=0;i<7;i++){
         Box b=cell(i);int cx=b.x+b.w/2;
@@ -592,7 +637,15 @@ static int select_card(Desk *d,const cJSON *ids,int index,char *error){
     if(!id)return 1;
     d->home.dock=0;d->home.panel=0;
     if(!strcmp(id->valuestring,dj_str(d->settings,"activeCardId","")))return desk_render(d,error);
-    return save_field(d,"activeCardId",cJSON_CreateString(id->valuestring),error);
+    /* Selection is not a mode or backlight change. Publish the target now,
+     * checkpoint only after the last gesture, never during the transition. */
+    if(strcmp(dj_str(d->settings,"mode","cards"),"cards"))return save_field(d,"activeCardId",cJSON_CreateString(id->valuestring),error);
+    uint64_t now=desk_millis();d->selection_events++;
+    snprintf(d->selection_id,sizeof(d->selection_id),"%s",id->valuestring);
+    dj_set(d->settings,"activeCardId",cJSON_CreateString(d->selection_id));
+    d->selection_due=now+650;
+    d->next_carousel=now+(uint64_t)dj_num(d->settings,"carouselSeconds",20)*1000;
+    return desk_render(d,error);
 }
 static int set_speaker_volume(Desk *d,int requested,char *error){
     int level;
@@ -624,7 +677,7 @@ static int open_panel(Desk *d,int panel,char *error){
 }
 static int activate_row(Desk *d,int row,char *error){
     int panel=d->home.panel,ok;
-    if(row<0||row>=rows(panel))return 1;
+    if(row<0||(panel!=MODE&&row>=rows(panel)))return 1;
     if(panel==STREAM){
         static const char *mode[]={"wired","wireless"},*profile[]={"original","quality","balanced","fast"};
         if(row==10){d->home.panel=0;return desk_render(d,error);}
@@ -641,16 +694,13 @@ static int activate_row(Desk *d,int row,char *error){
             ok=save_field(d,"secondaryDisplay",config,error);
         }
     }else if(panel==MODE){
-        static const char *modes[]={"cards","wired","wireless"};
-        d->home.panel=0;d->home.dock=0;
-        if(row==rows(MODE)-1)return desk_pocket_open(d,error);
-        if(desk_tv_supported()&&row>=3){
-            if(row==3)return desk_tv_open(d,error);
-            row--;
-        }
-        if(row>=4)return center_open(d,row==5,error);
-        ok=row==3?desk_screen_terminal_open(d,error):save_field(d,"mode",cJSON_CreateString(modes[row]),error);
-        if(!ok){d->home.panel=MODE;d->home.dock=MODE;}
+        const HomeMode *items[HOME_MODE_COUNT];
+        if(row>=mode_items(items))return 1;
+        const HomeMode *item=items[row];
+        d->home.panel=d->home.dock=0;
+        ok=item->open?item->open(d,error):save_field(d,"mode",cJSON_CreateString(item->setting),error);
+        if(ok&&item->open)return 1;
+        if(!ok)d->home.panel=d->home.dock=MODE;
     }else if(panel==SOUND){
         cJSON *v=cJSON_CreateObject();
         cJSON_AddBoolToObject(v,"enabled",!d->audio_enabled);cJSON_AddStringToObject(v,"device",d->audio_device);
@@ -679,6 +729,9 @@ static int pocket_card_active(Desk *d){
 }
 int desk_home_key(Desk *d,const char *key,int delta,char *error){
     DeskHome *h=&d->home;int n,index,ok=1;
+    /* An encoder gesture takes ownership before changing the visible page.
+     * A late finger release must not activate a control on the new page. */
+    if(h->pressed&&!desk_home_touch(d,"cancel",0,0,error))return 0;
     h->notice[0]=0;
     if(!strcmp(key,"back")){
         if(h->panel)h->panel=0;
@@ -693,7 +746,7 @@ int desk_home_key(Desk *d,const char *key,int delta,char *error){
         if(h->dock)return open_panel(d,h->dock,error);
         cJSON *ids=desk_card_order(d);int any=cJSON_GetArraySize(ids)>0;cJSON_Delete(ids);
         if(any&&pocket_card_active(d))return pocket_from_card(d,0,error);
-        if(any){d->focused=1;h->option=0;}
+        if(any){desk_card_open(d,desk_find(d,dj_str(d->settings,"activeCardId","")));d->focused=1;h->option=0;}
         else h->dock=MODE;
         return desk_render(d,error);
     }
@@ -709,7 +762,7 @@ int desk_home_key(Desk *d,const char *key,int delta,char *error){
     }else{
         cJSON *ids=desk_card_order(d);n=cJSON_GetArraySize(ids);
         index=h->dock?n+dock_index(h->dock):active_index(ids,dj_str(d->settings,"activeCardId",""));
-        index=wrap(index+delta,n+7);
+        index=grid_mode(d)?tile_wheel(d,ids,index,delta):wrap(index+delta,n+7);
         if(index<n){h->direction=delta<0?-1:1;ok=select_card(d,ids,index,error);cJSON_Delete(ids);return ok;}
         h->dock=panels[index-n];cJSON_Delete(ids);
     }
@@ -736,7 +789,8 @@ static int tap(Desk *d,double x,double y,const HomeUpright *portrait,char *error
     }
     double absolute_y=y;
     int fitted=dj_bool(d->frame,"batteryHeader",0);
-    if(y<82&&x>=558&&x<(fitted?773:806))return center_open(d,x<670,error);
+    int shift=fitted?BATTERY_CENTER_SHIFT:0;
+    if(y<82&&x>=558-shift&&x<806-shift)return center_open(d,x<670-shift,error);
     if(fitted&&inside(header_battery,x,y))return ui_battery_open(d,error);
     if(fitted?inside(header_data_wifi,x,y):(x>=935&&x<=1016&&y<82))return ui_open(d,1,error);
     if(portrait)y-=portrait->footer;
@@ -775,7 +829,7 @@ static int tap(Desk *d,double x,double y,const HomeUpright *portrait,char *error
             int result=tile_period_touch(d,x,absolute_y,error);
             if(result){cJSON_Delete(ids);return result>0;}
         }
-        if(hit>=0){d->focused=1;h->option=0;ok=select_card(d,ids,hit,error);if(!ok)d->focused=0;}
+        if(hit>=0){desk_card_open(d,desk_find(d,cJSON_GetArrayItem(ids,hit)->valuestring));d->focused=1;h->option=0;ok=select_card(d,ids,hit,error);if(!ok)d->focused=0;}
         else if(plan.pages<=PAGER_LIMIT)for(i=0;i<plan.pages;i++)if(i!=plan.page&&inside(page_target(plan.pages,i),x,y)){
             h->direction=i<plan.page?-1:1;ok=select_card(d,ids,tile_page(&plan,i),error);break;
         }
@@ -814,9 +868,32 @@ static int volume_slider_value(double x){
 }
 int desk_home_dragging_slider(const Desk *d){
     const DeskHome *h=&d->home;
+    if(d->settings_ui&&((SettingsUI*)d->settings_ui)->level)return h->pressed;
     return !d->focused && h->pressed &&
         ((h->panel==BRIGHTNESS && h->gesture==DRAG_BRIGHTNESS) ||
          (h->panel==SOUND && h->gesture==DRAG_VOLUME));
+}
+/* Cancel only gestures whose underlying setting actually changed. A network
+ * update must not turn a stale release into a second settings transaction. */
+void desk_home_slider_sync(Desk *d,const cJSON *next){
+    if(!desk_home_dragging_slider(d))return;
+    DeskHome *h=&d->home;SettingsUI *u=d->settings_ui;
+    int volume=u?u->level==2:h->gesture==DRAG_VOLUME;
+    const char *key=volume?"speakerVolume":"brightness";
+    int old=(int)dj_num(d->settings,key,-1),value=(int)dj_num(next,key,-1);
+    int leaving=strcmp(dj_str(next,"mode","cards"),"cards")!=0;
+    if(old==value&&!leaving)return;
+    if(volume){
+        if(old==value){
+            char ignored[DESK_ERR];int start=u?u->level_start:h->volume_start;
+            if(start>=0)set_speaker_volume(d,start,ignored);
+        }
+        /* The committing transaction already applied a new DAC value. */
+    }else{
+        h->brightness=value;desk_display_poll(d);h->brightness=0;
+    }
+    if(u)u->level=0;
+    h->pressed=h->gesture=0;
 }
 static int move_slider(Desk *d,double x,uint64_t now,char *error){
     DeskHome *h=&d->home;
@@ -855,6 +932,11 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
     }
     rotation=!strcmp(dj_str(d->settings,"mode","cards"),"cards")?desk_rotation(d):0;
     desk_rotation_inverse(rotation,&x,&y);
+    desk_renderer_touch_cue(d,phase,x,y);
+    if(d->settings_ui&&!d->clock_notice_visible){
+        int slider_result=center_touch(d,phase,x,y,now,error);
+        if(slider_result>=0)return slider_result;
+    }
     int over_stream=1;if(strcmp(dj_str(d->settings,"mode","cards"),"cards"))over_stream=dsc_stream_unproject(d->legacy_rotation,&x,&y);
     int fw=(int)dj_num(d->frame,"width",HOME_W),fh=(int)dj_num(d->frame,"height",HOME_H);
     int upright=fw>0&&fh>fw&&!d->focused&&!d->screen_terminal&&!strcmp(dj_str(d->settings,"mode","cards"),"cards");
@@ -865,10 +947,16 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
     x*=HOME_W;y*=upright?p.height:HOME_H;
     if(d->screen_terminal)return desk_screen_terminal_touch(d,phase,x,y,error);
     if(!strcmp(phase,"cancel")){
+        desk_scroll_input(d,phase,0,0,now);
         if(h->gesture==DRAG_MUSIC){
             h->pressed=h->gesture=0;desk_music_scrub(d,phase,0,0);return desk_render(d,error);
         }
         if(h->pressed&&h->gesture==3)desk_legacy_touch(d,4,px,py);
+        if(h->pressed&&h->gesture==DRAG_VOLUME){
+            h->pressed=h->gesture=0;
+            if(h->volume_start>=0&&!set_speaker_volume(d,h->volume_start,error))return 0;
+            return desk_render(d,error);
+        }
         int dirty=h->brightness>0,editing=h->gesture==9;h->pressed=0;h->gesture=0;
         if(editing)return desk_render(d,error);
         desk_renderer_home_drag(d,0);
@@ -880,7 +968,7 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
     }
     if(!strcmp(phase,"down")){
         if(h->gesture==4){h->pressed=0;desk_renderer_home_drag(d,0);}
-        h->pressed=1;h->down_x=x;h->down_y=y;h->down_ms=now;h->notice[0]=0;h->brightness=0;h->gesture=0;
+        h->pressed=1;h->drop_moved=0;h->down_x=x;h->down_y=y;h->down_ms=now;h->notice[0]=0;h->brightness=0;h->gesture=0;
         if(strcmp(dj_str(d->settings,"mode","cards"),"cards")){
             h->gesture=over_stream?(x<48&&y<48?7:3):5;
             if(h->gesture==3)desk_legacy_touch(d,1,px,py);
@@ -888,12 +976,14 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         }
         d->touch_navigation=1;
         if(desk_display_input_at(d,now,time(NULL))){h->gesture=1;return desk_render(d,error);}
+        if(d->focused&&desk_scroll_input(d,phase,0,0,now))return 1;
         if(d->focused&&!h->panel&&!d->settings_ui&&d->music&&desk_music_scrub(d,phase,x/HOME_W,y/HOME_H)){
             h->gesture=DRAG_MUSIC;return desk_render(d,error);
         }
         if(!d->focused&&!h->panel&&y>=deck_top&&y<deck_bottom)desk_renderer_deck_press(d);
         if(!d->focused&&(h->panel==BRIGHTNESS||h->panel==SOUND)&&inside(slider_hit_area(h->panel),x,y-(upright?p.footer:0))){
             if(h->panel==SOUND&&h->volume<0&&!desk_speaker_level(-1,&h->volume,error))return 1;
+            h->volume_start=h->volume;
             h->gesture=h->panel==BRIGHTNESS?DRAG_BRIGHTNESS:DRAG_VOLUME;
             return move_slider(d,x,now,error);
         }
@@ -906,18 +996,28 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         return !draw||desk_render(d,error);
     }
     dx=x-h->down_x;dy=y-h->down_y;
+    if(d->focused&&desk_scroll_input(d,phase,dx,dy,d->touch_sample_at?d->touch_sample_at:now))return 1;
     /* A panel can overlap the bottom of the deck. Only the contact origin
      * decides who owns it; crossing the panel edge never changes capture. */
     int from_deck=!d->focused&&h->down_y>=deck_top&&h->down_y<deck_bottom&&
         (!h->panel||!inside(popup(h->panel),h->down_x,h->down_y-(upright?p.footer:0)));
     if(grid&&from_deck&&!h->panel&&(h->gesture==9||(!h->gesture&&now-h->down_ms>=500))){
-        cJSON *ids=desk_card_order(d);TilePlan plan=tile_plan(d,ids,upright?p.footer:0);
-        int src=tile_at(&plan,h->down_x,h->down_y),dest=tile_at(&plan,x,y),ok=1;
-        if(!strcmp(phase,"up")){
-            h->pressed=h->gesture=0;
-            if(src==dest&&(fabs(dx)>22||fabs(dy)>22))dest=-1;
-            ok=tile_edit(d,ids,src,dest,error);
-        }else if(h->gesture!=9||h->drop_target!=dest){h->gesture=9;h->drop_target=dest;ok=desk_render(d,error);}
+        int footer=upright?p.footer:0;
+        int target=tile_target((int)dj_num(d->frame,"pagerIndex",0),footer,x,y);
+        if(fabs(dx)>22||fabs(dy)>22)h->drop_moved=1;
+        /* Pointer samples only need a hit test. Rebuild the plan at commit. */
+        if(strcmp(phase,"up")){
+            if(h->gesture==9&&h->drop_target==target)return 1;
+            h->gesture=9;h->drop_target=target;return desk_render(d,error);
+        }
+        h->pressed=h->gesture=0;
+        cJSON *ids=desk_card_order(d);TilePlan plan=tile_plan(d,ids,footer);
+        int src=tile_at(&plan,h->down_x,h->down_y),ok;
+        if(!h->drop_moved)ok=grid_open(d,src,error);
+        else if(src>=0&&target>=0&&tile_anchor(target,plan.t[src].shape)!=tile_number(&plan.t[src])){
+            tile_move(&plan,src,target,plan.t[src].shape,footer);
+            ok=tile_save(d,ids,&plan,upright,src,error);
+        }else ok=desk_render(d,error);
         cJSON_Delete(ids);return ok;
     }
     if(!strcmp(phase,"move")){
@@ -935,7 +1035,7 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
                 }else if(distance>172)distance=172+76*(distance-172)/(76+distance-172);
                 if(!begin_deck_drag(d,error))return 0;
                 desk_renderer_home_drag(d,copysign(distance,dx));
-            }else if(h->gesture==0&&fabs(dy)>30)h->gesture=5;
+            }else if(h->gesture==0&&(fabs(dx)>18||fabs(dy)>18))h->gesture=5;
         }
         /* A drag that returns to its starting point must not click a control. */
         if((h->gesture==0||h->gesture==6)&&d->focused){
@@ -945,6 +1045,11 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         return 1;
     }
     int swipe=fabs(dx)>=45&&fabs(dx)>fabs(dy)*1.35;
+    /* A single page can rubber-band, but has no incoming plane to reveal. */
+    if(from_deck&&dj_num(d->frame,"pagerCount",0)<=1&&swipe){
+        swipe=0;
+        if(!h->gesture)h->gesture=5;
+    }
     /* Quick flicks may only emit DOWN/UP. Close the sheet first so a cached
      * card cannot leave a selected dock widget behind the new pixels. */
     if(swipe&&from_deck&&!h->gesture&&(h->panel||h->dock)&&!begin_deck_drag(d,error)){
@@ -957,7 +1062,8 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         if(d->focused&&h->down_x<=24&&swipe&&dx>=78&&(kind==0||kind==6)&&!d->printer_editor){
             cJSON *back=dj_parse("{\"type\":\"back\"}");int ok=desk_event(d,back,error);cJSON_Delete(back);return ok;
         }
-        if(!kind&&!d->focused&&!h->panel&&!h->dock&&x<548&&y<80&&h->down_y<80&&h->down_x<548&&
+        int date_end=548-(dj_bool(d->frame,"batteryHeader",0)?BATTERY_CENTER_SHIFT:0);
+        if(!kind&&!d->focused&&!h->panel&&!h->dock&&x<date_end&&y<80&&h->down_y<80&&h->down_x<date_end&&
            fabs(dx)<=18&&fabs(dy)<=18&&now-h->down_ms<=240){
             if(previous&&now-previous<=360&&fabs(h->tap_x-x)<=36&&fabs(h->tap_y-y)<=36)return desk_display_action(d,"off",error);
             h->last_tap=now;h->tap_x=x;h->tap_y=y;return 1;
@@ -1014,9 +1120,15 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         return ok;
     }
     if(kind==DRAG_VOLUME&&h->panel==SOUND){
-        if(!move_slider(d,x,now,error))return 0;
-        return h->volume==(int)dj_num(d->settings,"speakerVolume",-1)||
-            save_field(d,"speakerVolume",cJSON_CreateNumber(h->volume),error);
+        int ok=move_slider(d,x,now,error);
+        if(ok&&h->volume!=(int)dj_num(d->settings,"speakerVolume",-1))
+            ok=save_field(d,"speakerVolume",cJSON_CreateNumber(h->volume),error);
+        if(!ok){
+            char ignored[DESK_ERR];int saved=(int)dj_num(d->settings,"speakerVolume",h->volume_start);
+            if(saved>=0)set_speaker_volume(d,saved,ignored);
+            desk_render(d,ignored);
+        }
+        return ok;
     }
     if(desk_display_input_at(d,now,time(NULL)))return desk_render(d,error);
     if(swipe&&(from_deck||(d->focused&&!h->panel))){
@@ -1026,8 +1138,6 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
             if(!ok&&kind==4)desk_renderer_interrupt(d);
             return ok;
         }
-        if(d->settings_ui&&((SettingsUI*)d->settings_ui)->page==UI_ZONES)
-            return desk_ui_action(d,dir>0?"zone-next":"zone-prev",error);
         return desk_card_swipe_tab(d,dir,error);
     }
     if(kind==0&&fabs(dx)<=18&&fabs(dy)<=18)return tap(d,x,y,upright?&p:NULL,error);
@@ -1040,7 +1150,7 @@ int desk_home_sample(Desk *d,uint64_t now){
         int w=(int)dj_num(d->frame,"width",1024),ht=(int)dj_num(d->frame,"height",768);
         cJSON *ids=desk_card_order(d);TilePlan plan=tile_plan(d,ids,ht>w?home_upright(w,ht).footer:0);
         int src=tile_at(&plan,h->down_x,h->down_y);cJSON_Delete(ids);
-        if(src>=0){h->gesture=9;h->drop_target=src;dirty=1;}
+        if(src>=0){h->gesture=9;h->drop_target=tile_number(&plan.t[src]);dirty=1;}
     }
     if(h->audio_visible&&now>=h->next_sample&&dj_bool(dj_get(d->data,"audio"),"available",0)){
         double rms=dj_num(dj_get(d->data,"audio"),"rms",0);

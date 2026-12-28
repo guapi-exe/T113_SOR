@@ -1922,7 +1922,7 @@ int desk_printers_tick(Desk *d) {
         const cJSON *prefs=card?dj_get(card->state,"alerts"):NULL;
         for(unsigned i=0;i<p->completed_count;i++){
             const char *mode=dj_str(prefs,p->completed_key[i],"sound");
-            if(strcmp(mode,"off"))desk_notify(d,"打印完成",p->completed[i],strcmp(mode,"silent")!=0);
+            if(strcmp(mode,"off"))desk_notify_from(d,DSC_MSG_PRINTER,"打印完成",p->completed[i],strcmp(mode,"silent")!=0);
         }
     }
     p->completed_count=0;

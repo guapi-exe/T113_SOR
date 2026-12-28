@@ -359,7 +359,7 @@ void desk_touch_poll(Desk *d){
             for(i=0;i<count&&d->touch==t;i++){
                 /* Paint the newest queued position for this finger. Always
                  * dispatch the press, release, contact changes and cancel. */
-                if((desk_home_dragging_slider(d)||(d->home.pressed&&(d->home.gesture==4||d->home.gesture==3)))&&
+                if((desk_home_dragging_slider(d)||(d->home.pressed&&(d->home.gesture==4||d->home.gesture==DESK_DRAG_SCROLL||d->home.gesture==3)))&&
                    tracked_contact(t,&frames[i]))
                     while(i+1<count&&tracked_contact(t,&frames[i+1])){i++;t->timing.merged++;}
                 if(frames[i].connected&&frames[i].count==1&&!frames[i].resync)

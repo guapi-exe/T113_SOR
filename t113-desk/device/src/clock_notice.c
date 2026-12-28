@@ -11,20 +11,68 @@ static void copy_notice(char *dst,size_t cap,const char *s){
     size_t n=strlen(s);if(n>=cap){n=cap-1;while(n&&((unsigned char)s[n]&0xc0)==0x80)n--;}
     memcpy(dst,s,n);dst[n]=0;
 }
-static DeskNotice *remember(Desk *d,const char *title,const char *message){
-    DeskNotice *entry=&d->history[d->history_next++%32];entry->at=time(NULL);
-    copy_notice(entry->title,sizeof(entry->title),title);
-    copy_notice(entry->message,sizeof(entry->message),message);
-    if(d->history_count<32)d->history_count++;
-    if(d->unread<32)d->unread++;
-    d->notice_revision++;return entry;
+void desk_toasts_clear(Desk *d){
+    d->notice_head=d->notice_count=0;d->notice_start=0;
+    memset(d->notices,0,sizeof(d->notices));
 }
-void desk_notify(Desk *d,const char *title,const char *message,int audible){
+/* A read or dismissed entry must not play several seconds later. */
+static void cancel_notice(Desk *d,unsigned id){
+    unsigned kept=0;
+    for(unsigned i=0;i<d->notice_count;i++){
+        DeskNotice *entry=&d->notices[(d->notice_head+i)%16];
+        if(entry->id==id){if(!i)d->notice_start=0;continue;}
+        if(i!=kept)d->notices[(d->notice_head+kept)%16]=*entry;
+        kept++;
+    }
+    d->notice_count=kept;
+}
+void desk_inbox_read(Desk *d,unsigned id,int remove_entry){
+    for(unsigned i=0;i<d->history_count;i++){
+        DeskNotice *entry=&d->history[(d->history_next-1-i)%32];
+        if(id&&entry->id!=id)continue;
+        if(!entry->seen&&d->unread)d->unread--;
+        entry->seen=1;
+        if(!id)continue;
+        cancel_notice(d,id);
+        if(remove_entry){
+            for(unsigned j=i;j+1<d->history_count;j++)d->history[(d->history_next-1-j)%32]=d->history[(d->history_next-2-j)%32];
+            memset(&d->history[(d->history_next-d->history_count)%32],0,sizeof(DeskNotice));d->history_count--;
+        }
+        break;
+    }
+    if(!id){
+        desk_toasts_clear(d);d->unread=0;
+        if(remove_entry){memset(d->history,0,sizeof(d->history));d->history_count=d->history_next=0;}
+    }
+    d->notice_revision++;
+}
+static void record_notice(Desk *d,unsigned source,const char *title,const char *message,int audible,int popup){
     if(!title||!*title)return;
-    DeskNotice *entry=remember(d,title,message);
-    if(d->notice_count>=16||dj_bool(d->settings,"quietNotifications",0))return;
-    entry->audible=audible;
-    d->notices[(d->notice_head+d->notice_count++)%16]=*entry;
+    DeskNotice n={0};n.source=source;n.at=time(NULL);n.received=desk_millis();n.audible=audible;n.repeats=1;
+    copy_notice(n.title,sizeof(n.title),title);copy_notice(n.message,sizeof(n.message),message);
+    if(d->history_count){
+        DeskNotice *last=&d->history[(d->history_next-1)%32];
+        if(last->source==source&&!last->seen&&n.received-last->received<30000&&!strcmp(last->title,n.title)&&!strcmp(last->message,n.message)){
+            if(last->repeats<999)last->repeats++;
+            last->at=n.at;last->received=n.received;d->notice_revision++;return;
+        }
+    }
+    DeskNotice *entry=&d->history[d->history_next++%32];
+    if(d->history_count<32)d->history_count++;
+    else if(!entry->seen&&d->unread)d->unread--;
+    if(!++d->notice_serial)d->notice_serial++;
+    n.id=d->notice_serial;*entry=n;d->unread++;d->notice_revision++;
+    if(!popup||dj_bool(d->settings,"quietNotifications",0)||dj_bool(d->frame,"center",0))return;
+    /* Preserve the currently visible toast; evict the oldest wait, never the newest alert. */
+    if(d->notice_count>=16)cancel_notice(d,d->notices[(d->notice_head+(d->notice_start?1:0))%16].id);
+    d->notices[(d->notice_head+d->notice_count++)%16]=n;
+}
+
+void desk_notify(Desk *d,const char *title,const char *message,int audible){
+    desk_notify_from(d,DSC_MSG_SYSTEM,title,message,audible);
+}
+void desk_notify_from(Desk *d,unsigned source,const char *title,const char *message,int audible){
+    record_notice(d,source,title,message,audible,1);
 }
 
 /* A device-owned reminder, independent of the active Lua card. It never takes
@@ -36,7 +84,7 @@ int desk_clock_notice_poll(Desk *d){
     if(visible){
         if(changed){
             cJSON *ring=desk_clock_first_ring(d->clock);
-            remember(d,!strcmp(dj_str(ring,"source",""),"alarm")?"闹钟":"定时结束",dj_str(ring,"label",""));cJSON_Delete(ring);
+            record_notice(d,DSC_MSG_CLOCK,!strcmp(dj_str(ring,"source",""),"alarm")?"闹钟":"定时结束",dj_str(ring,"label",""),0,0);cJSON_Delete(ring);
             d->clock_notice_started=desk_millis();
             char ignored[DESK_ERR];desk_renderer_interrupt(d);desk_home_touch(d,"cancel",0,0,ignored);
             d->clock_notice_focus=0;d->clock_notice_down=0;d->home.pressed=d->home.gesture=0;

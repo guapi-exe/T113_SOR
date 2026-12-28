@@ -7,7 +7,7 @@ static const char *stage_title(int page){
         case UI_SLEEP_WINDOW:return "屏保时段";
         case UI_ZONES:return "选择时区";
         case UI_WIFI:return "无线网络"; case UI_JOIN:return "添加网络";
-        case UI_CONTROL:return "控制中心";case UI_NOTICES:return "通知中心";
+        case UI_GRID:return "桌面布局";case UI_CONTROL:return "控制中心";case UI_NOTICES:return "通知中心";
         case UI_WELCOME:return "欢迎使用 DSC";case UI_GUIDE:return "基础设置";
         case UI_PAIR:return "连接电脑";case UI_CHECK:return "硬件自检";
         case UI_RECOVERY:return "启动恢复";case UI_ERASE:case UI_CONFIRM:return "恢复出厂设置";

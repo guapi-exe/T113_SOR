@@ -41,14 +41,15 @@ int main(int argc,char **argv){
     REQUIRE(tap(&d,925,695)&&d.settings_ui&&!item(&d,"actions","battery"));
     REQUIRE(key(&d,"back",0)&&!d.settings_ui);
     sample=(DeskBatteryView){.state=DESK_BATTERY_EXTERNAL,.source=DESK_POWER_DATA,.percent=73,
-        .battery_mv=3896,.temperature_dc=239,.temp_verified=0,.input_mv=-1,.charge_ma=-1,.charge_mw=0,
+        .battery_mv=3896,.temperature_dc=239,.temp_verified=0,.temp_estimated=1,.input_mv=-1,.charge_ma=-1,.charge_mw=0,
         .brightness_requested=80,.brightness_effective=35,.brightness_cap=35,.limit_reason="data-only"};
     REQUIRE(desk_render(&d,error)&&!strcmp(text(&d,"home-header-battery"),"73%"));
     REQUIRE(capture(&d,out,"sample-data-home"));
     REQUIRE(tap(&d,877,43)&&item(&d,"nodes","wifi-count"));
     REQUIRE(key(&d,"back",0)&&tap(&d,963,44)&&d.settings_ui);
     REQUIRE(strstr(text(&d,"battery-source"),"DATA")&&strstr(text(&d,"battery-note"),"POWER"));
-    REQUIRE(!strcmp(text(&d,"battery-temperature"),"未核实")&&!strcmp(text(&d,"battery-current"),"--"));
+    REQUIRE(strstr(text(&d,"battery-temperature"),"23.9")&&!strcmp(text(&d,"battery-current"),"--"));
+    REQUIRE(strstr(text(&d,"battery-temp-label"),"估算"));
     REQUIRE(strstr(text(&d,"battery-requested"),"80%")&&strstr(text(&d,"battery-effective"),"35%"));
     REQUIRE(!strcmp(text(&d,"battery-watts"),"--")&&item(&d,"nodes","home-battery-level"));
     REQUIRE(capture(&d,out,"sample-data-detail"));
@@ -66,10 +67,10 @@ int main(int argc,char **argv){
     REQUIRE(key(&d,"rotate",1)&&key(&d,"click",0)&&dj_num(d.settings,"brightness",0)==75);
     REQUIRE(key(&d,"back",0)&&d.settings_ui&&d.home.option==index&&item(&d,"actions","battery"));
     REQUIRE(key(&d,"back",0)&&!d.settings_ui);
-    REQUIRE(tap(&d,725,45)&&tap(&d,246,232)&&item(&d,"nodes","battery-status"));
+    REQUIRE(tap(&d,725,45)&&tap(&d,280,128)&&item(&d,"nodes","battery-status"));
     REQUIRE(tap(&d,67,34)&&d.settings_ui&&item(&d,"actions","center-tab-0"));
     REQUIRE(key(&d,"back",0)&&!d.settings_ui);
-    sample.state=DESK_BATTERY_CHARGING;sample.source=DESK_POWER_BOTH;sample.temp_verified=1;
+    sample.state=DESK_BATTERY_CHARGING;sample.source=DESK_POWER_BOTH;sample.temp_verified=1;sample.temp_estimated=0;sample.charge_limit_ma=1500;sample.input_limit_ma=500;
     sample.charge_ma=426;sample.charge_mw=1660;sample.input_mv=5100;sample.limit_reason="none";
     sample.brightness_cap=100;sample.brightness_effective=75;
     cfg=dj_clone(d.settings);dj_set(cfg,"theme",cJSON_CreateString("light"));
@@ -77,6 +78,8 @@ int main(int argc,char **argv){
     REQUIRE(desk_render(&d,error)&&!strcmp(dj_str(item(&d,"nodes","home-battery-icon"),"icon",""),"battery-charging"));
     REQUIRE(capture(&d,out,"sample-charge-home"));
     REQUIRE(tap(&d,934,41)&&strstr(text(&d,"battery-current"),"426")&&strstr(text(&d,"battery-temperature"),"23.9"));
+    REQUIRE(!strstr(text(&d,"battery-temp-label"),"估算"));
+    REQUIRE(strstr(text(&d,"battery-note"),"1500 mA") && strstr(text(&d,"battery-note"),"500 mA"));
     REQUIRE(capture(&d,out,"sample-charge-detail"));
     REQUIRE(key(&d,"back",0));
     sample.state=DESK_BATTERY_FULL;sample.percent=100;

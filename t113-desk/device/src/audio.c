@@ -58,6 +58,10 @@ int desk_speaker_level(int requested,int *level,char *error){
     }
     if(ctl)snd_ctl_close(ctl);
     if(rc>=0)return 1;
+#elif defined(DESK_TEST_MIXER)
+    static int test_level=48;
+    if(requested>=0)test_level=requested>100?100:requested;
+    *level=test_level;return 1;
 #else
     (void)requested;(void)level;
 #endif

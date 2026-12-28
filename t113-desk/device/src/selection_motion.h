@@ -99,7 +99,7 @@ static void advance_selectors(Renderer *r,uint64_t now,uint64_t sample){
         if(sample>m->updated)m->updated=sample;
         selection_place(m);
     }
-    lv_refr_now(r->display);uint64_t finished=desk_millis();
+    r->ui_pending|=UI_SELECT;uint64_t finished=desk_millis();
     if(r->selector_frames&&finished-r->selector_last>r->selector_gap)r->selector_gap=finished-r->selector_last;
     if(finished-now>r->selector_max_work)r->selector_max_work=finished-now;
     r->selector_last=finished;r->selector_frames++;

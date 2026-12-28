@@ -27,6 +27,18 @@
 #endif
 #endif
 
+uint64_t desk_micros(void){
+#ifdef _WIN32
+    LARGE_INTEGER counter, freq;
+    QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&counter);
+    return (uint64_t)(counter.QuadPart/freq.QuadPart)*1000000u+
+           (uint64_t)(counter.QuadPart%freq.QuadPart)*1000000u/freq.QuadPart;
+#else
+    struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u;
+#endif
+}
+
 uint64_t desk_millis(void){
 #ifdef _WIN32
     return (uint64_t)GetTickCount64();
