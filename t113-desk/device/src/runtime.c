@@ -1,4 +1,5 @@
 #include "desk.h"
+#include "desk_battery.h"
 #include "desk_music.h"
 #include "pocket.h"
 #ifdef DSC_PHONE_VIDEO
@@ -124,6 +125,8 @@ int desk_init(Desk *d,const char *cards,const char *state,char *error){
     if(!desk_mkdir(state)){snprintf(error,DESK_ERR,"Cannot create state directory");return 0;}
     snprintf(path,sizeof(path),"%s/packages",state);if(!desk_mkdir(path)){snprintf(error,DESK_ERR,"Cannot create package directory");return 0;}
     d->settings=desk_default_settings();d->data=desk_default_data();
+    /* Start V2 gently on USB power. An existing user profile wins below. */
+    if(desk_battery_v2())dj_set(d->settings,"brightness",cJSON_CreateNumber(8));
     snprintf(path,sizeof(path),"%s/settings.json",state);v=read_json(path);if(v){int migrated=desk_settings_migrate(v);if(desk_settings_valid(v,error)){cJSON_Delete(d->settings);d->settings=v;if(migrated&&!desk_write_json(path,v,error))fprintf(stderr,"Settings migration could not be persisted\n");}else cJSON_Delete(v);}
     snprintf(path,sizeof(path),"%s/snapshot.json",state);snapshot=read_json(path);if(snapshot&&desk_data_valid(dj_get(snapshot,"data"),error)){cJSON_Delete(d->data);d->data=dj_clone(dj_get(snapshot,"data"));d->data_received=(time_t)dj_num(snapshot,"savedAtEpoch",0);}cJSON_Delete(snapshot);
     {cJSON *empty=desk_default_data(),*usage=dj_get(d->data,"usage"),*stocks=dj_get(d->data,"stocks"),*quote;dj_set(d->data,"audio",dj_clone(dj_get(empty,"audio")));dj_set(d->data,"system",dj_clone(dj_get(empty,"system")));cJSON_Delete(empty);if(!strcmp(dj_str(usage,"freshness",""),"current"))dj_set(usage,"freshness",cJSON_CreateString("cached"));for(quote=stocks?stocks->child:NULL;quote;quote=quote->next)if(!strcmp(dj_str(quote,"freshness",""),"current"))dj_set(quote,"freshness",cJSON_CreateString("cached"));}

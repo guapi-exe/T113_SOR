@@ -30,7 +30,44 @@ test -x "$app/bin/dsc-update-helper"
 test -r "$app/deploy/start-desk.sh"
 test -s "$resources/lib/libcurl.so.4"
 test -d "$state"
-if [ "${1:-run}" = prepare ]; then exit 0; fi
+# Battery V2 has two independent lines. PE8 drives both TPS61187 EN
+# pins (R93 pulls them low); PD22/PWM7 controls brightness. Leave PE9,
+# the panel supply, and PWM to their existing owners. The panel worker
+# calls prepare only after checking the bridge, before handing off PWM.
+v2_backlight() {
+    gpio=/sys/class/gpio
+    bl=$gpio/gpio136
+    [ "$(tr -d '\000' </proc/device-tree/model)" = 'T113-S3 custom board, UART3 SPI NAND bring-up' ] || return 1
+    [ "$(cat "$gpio/gpiochip0/label")" = 2000000.pinctrl ] || return 1
+    [ "$(cat "$gpio/gpiochip0/base")" = 0 ] || return 1
+    grep -q 'LINK_VERIFIED=1 RBR=06 lanes=4' /tmp/t113-side-link.log || return 1
+    grep -q 'word_bytes=4096 .*active_lines=1536' /tmp/t113-side-link.log || return 1
+    if [ ! -d "$bl" ]; then
+        echo 136 > "$gpio/export" || return 1
+        i=0
+        while [ ! -r "$bl/active_low" ]; do
+            i=$((i + 1))
+            [ "$i" -lt 20 ] || return 1
+            sleep 0.01
+        done
+        [ "$(cat "$bl/active_low")" = 0 ] || return 1
+        echo high > "$bl/direction" || return 1
+    fi
+    # Never change the direction/polarity of an already exported line.
+    [ "$(cat "$bl/active_low")" = 0 ] && [ "$(cat "$bl/direction")" = out ] && [ "$(cat "$bl/value")" = 1 ]
+}
+if [ "${1:-run}" = prepare ]; then
+    board=/etc/dsc-storage/battery-v2
+    if [ -f "$board" ] && [ ! -L "$board" ] && [ "$(cat "$board")" = DSC-T113S3-BATTERY-V2 ]; then
+        if v2_backlight; then
+            echo 'V2 BL_EN PE8=1' >>/tmp/t113-boot.log
+        else
+            # Keep USB diagnostics and the desktop available on a hardware failure.
+            echo 'V2 BL_EN PE8 failed' >>/tmp/t113-boot.log
+        fi
+    fi
+    exit 0
+fi
 # This Tina BusyBox has hexdump, but no od. Use a fresh 192-bit token per board.
 f=$state/pairing-token
 test ! -L "$f"

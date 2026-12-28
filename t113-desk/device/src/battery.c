@@ -106,11 +106,16 @@ static void *worker(void *unused)
     return NULL;
 }
 
+int desk_battery_v2(void)
+{
+    char data[sizeof fitted];
+    return factory_data("/etc/dsc-storage/battery-v2",data,sizeof data) && !strcmp(data,fitted);
+}
+
 void desk_battery_start(void)
 {
     char data[512];
-    if (svc.running || !factory_data("/etc/dsc-storage/battery-v2",data,sizeof data) ||
-        strcmp(data,fitted)) return;
+    if (svc.running || !desk_battery_v2()) return;
     svc.sample.reason="unsupported-board";
     if (!matches("/proc/device-tree/model","T113-S3 custom board, UART3 SPI NAND bring-up") ||
         !matches("/proc/device-tree/soc@3000000/twi@2502400/status","disabled")) return;
@@ -158,6 +163,7 @@ cJSON *desk_battery_status(void)
     return bat_snapshot(&sample,age);
 }
 #else
+int desk_battery_v2(void) {return 0;}
 void desk_battery_start(void) {}
 void desk_battery_stop(void) {}
 DeskBatteryView desk_battery_view(void) { DeskBatteryView off={0}; return off; }

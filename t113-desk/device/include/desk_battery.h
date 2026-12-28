@@ -15,6 +15,7 @@ typedef struct {
 DeskBatteryView desk_battery_view(void);
 
 /* One local board worker. A headless process never claims GPIOs. */
+int desk_battery_v2(void);
 void desk_battery_start(void);
 void desk_battery_stop(void);
 cJSON *desk_battery_status(void);
