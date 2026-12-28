@@ -37,7 +37,7 @@ if(UNIX)
 endif()
 target_sources(desk_core PRIVATE src/pocket_core.c src/pocket.c src/pocket_nes.c src/pocket_gba.c src/pocket_pad.c src/pocket_hid.c)
 target_sources(desk_core PRIVATE src/tv_cast.c src/clock_service.c src/time_zones.c src/clock_notice.c src/notes.c)
-target_sources(desk_core PRIVATE src/battery.c src/battery_control.c)
+target_sources(desk_core PRIVATE src/battery.c src/battery_control.c src/battery_guard.c)
 target_sources(desk_core PRIVATE src/music.c src/music_decode.c)
 target_sources(desk_core PRIVATE src/clock_sounds.c src/weather.c src/printers.c src/printer_editor.c)
 target_include_directories(desk_core PRIVATE "${VENDOR}/whale-on-desk")
@@ -104,10 +104,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(dsc-restore PRIVATE XZ_DEC_DYNALLOC)
 endif()
 enable_testing()
-add_executable(desk-battery-tests tests/battery_tests.c src/battery_control.c)
+add_executable(desk-battery-tests tests/battery_tests.c src/battery_control.c src/battery_guard.c)
 target_include_directories(desk-battery-tests PRIVATE src include)
 target_link_libraries(desk-battery-tests PRIVATE desk_json)
+if(UNIX)
+  target_link_libraries(desk-battery-tests PRIVATE m)
+endif()
 add_test(NAME battery-v2-policy COMMAND desk-battery-tests)
+add_executable(desk-battery-guard-tests tests/battery_guard_tests.c src/battery_guard.c)
+target_include_directories(desk-battery-guard-tests PRIVATE include)
+add_test(NAME battery-v2-guard COMMAND desk-battery-guard-tests)
 add_executable(desk-tv-avc-tests tests/tv_avc.c)
 add_test(NAME tv-avc-memory-budget COMMAND desk-tv-avc-tests)
 add_executable(desk-mobile-nal-tests tests/mobile_nals.c)
@@ -329,3 +335,26 @@ if(MSVC)
 endif()
 add_test(NAME music-player COMMAND desk-music-tests
   "${CMAKE_CURRENT_SOURCE_DIR}/../cards" "${CMAKE_CURRENT_BINARY_DIR}/music-test-state")
+
+# Substitute the immutable UI snapshot only. The normal power policy, display
+# input, settings persistence and navigation stay linked from desk_core.
+add_executable(desk-power-ui-tests tests/power_ui_tests.c src/home.c)
+target_link_libraries(desk-power-ui-tests PRIVATE desk_core)
+target_compile_definitions(desk-power-ui-tests PRIVATE desk_battery_view=fixture_battery_view _CRT_SECURE_NO_WARNINGS _DEFAULT_SOURCE)
+if(MSVC)
+  target_compile_options(desk-power-ui-tests PRIVATE /utf-8)
+endif()
+add_test(NAME battery-v2-ui COMMAND desk-power-ui-tests
+  "${CMAKE_CURRENT_SOURCE_DIR}/../cards" "${CMAKE_CURRENT_BINARY_DIR}/battery-ui-state")
+
+# Use the production display and PWM implementation with a fake battery service.
+add_executable(desk-power-display-tests tests/power_display_tests.c src/display.c src/platform.c)
+target_link_libraries(desk-power-display-tests PRIVATE desk_core)
+target_compile_definitions(desk-power-display-tests PRIVATE
+  desk_battery_cap=fixture_display_cap desk_battery_v2=fixture_display_v2
+  desk_battery_brightness=fixture_display_brightness desk_battery_view=fixture_display_view
+  _CRT_SECURE_NO_WARNINGS _DEFAULT_SOURCE)
+if(MSVC)
+  target_compile_options(desk-power-display-tests PRIVATE /utf-8)
+endif()
+add_test(NAME battery-v2-display COMMAND desk-power-display-tests)

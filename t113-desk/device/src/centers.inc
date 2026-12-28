@@ -25,7 +25,7 @@ static void control_scene(Desk *d,SettingsCanvas *v){
     rect(&v->c,(Box){28,84,968,ui_row_y(v,6)-84},16,v->panel);
     ui_options(v,0,"桌面布局","layout",grid_mode(d),2,(const char*[]){"单卡","多卡"});
     if(grid_mode(d))ui_text(v,NULL,(Box){184,ui_row_y(v,0),460,ui_row_y(v,1)-84},"长按调整大小，拖动换位",17,v->muted);
-    ui_step(v,1,"屏幕亮度","brightness",brightness(d),"%");
+    ui_power_setting(settings,v,1,brightness(d));
     ui_step(v,2,"播放音量","speakerVolume",(int)dj_num(cfg,"speakerVolume",d->home.volume<0?50:d->home.volume),"%");
     ui_options(v,3,"屏幕外观","theme",!v->dark,2,(const char*[]){"深色","浅色"});
     ui_switch(v,4,"自动轮播","carouselEnabled",dj_bool(cfg,"carouselEnabled",0));

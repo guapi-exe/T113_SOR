@@ -103,6 +103,40 @@ static void icon(Canvas *c,int id,int x,int y,const char *color){
 static Box home_box(DeskLayerRect r){return (Box){r.x,r.y,r.width,r.height};}
 static Box front_box(Desk *d){return home_box(home_center_rect(!strcmp(dj_str(d->settings,"activeCardId",""),"system")));}
 static const char *wifi_address(Desk *d){return d->direct.phase==DIRECT_READY?DIRECT_HOST:dj_str(dj_get(d->data,"system"),"ipAddress","");}
+/* Top row uses the same logical hit areas in both orientations.  The source
+ * and charge state are independent: DATA can feed the panel without charging. */
+static const Box header_data_wifi={850,0,55,82},header_battery={905,0,103,82};
+static int power_limited(const DeskBatteryView *b){
+    return b->state!=DESK_BATTERY_NONE&&b->brightness_cap>0&&b->brightness_cap<100;
+}
+static int power_percent(const DeskBatteryView *b,char out[16]){
+    int known=b->percent>=0&&b->percent<=100&&b->state!=DESK_BATTERY_UNKNOWN&&b->state!=DESK_BATTERY_NONE;
+    if(known)snprintf(out,16,"%d%%",b->percent);else strcpy(out,"--");
+    return known;
+}
+static void power_icon(Canvas *c,const DeskBatteryView *b,int known,Box box,const char *color){
+    int charging=b->state==DESK_BATTERY_CHARGING,fault=b->state==DESK_BATTERY_FAULT;
+    cJSON *glyph=node(c,"icon","home-battery-icon",box,color);
+    cJSON_AddStringToObject(glyph,"icon",fault?"battery-warning":charging?"battery-charging":"battery");
+    /* Inset the level within the 24-unit SVG body. Leave the bolt and fault mark clear. */
+    if(known&&!charging&&!fault&&b->percent>0){
+        int half=box.w/2,fill_h=2*(box.h/9);
+        Box level={box.x+(box.w+3)/6,box.y+(box.h-fill_h)/2,(half*b->percent+99)/100,fill_h};
+        cJSON *fill=node(c,"rect","home-battery-level",level,color);
+        cJSON_AddNumberToObject(fill,"radius",c->scale);
+    }
+}
+static void power_header(Canvas *c,const DeskBatteryView *b){
+    int dark=c->palette==&home_dark;
+    char text[16];int known=power_percent(b,text);
+    int charging=b->state==DESK_BATTERY_CHARGING,fault=b->state==DESK_BATTERY_FAULT;
+    const char *color=fault?(dark?"#F0A4A0":"#A23C37"):
+        charging||b->state==DESK_BATTERY_FULL?(dark?"#90C6A9":"#29734D"):
+        !known?c->palette->muted:b->percent<=15?(dark?"#EAC180":"#87530D"):c->palette->ink;
+    int x=header_battery.x+4;
+    power_icon(c,b,known,(Box){x,25,36,36},color);
+    label(c,"home-header-battery",(Box){x+41,30,57,34},text,19,color,"left");
+}
 static int active_index(const cJSON *ids,const char *active){
     int index=0;const cJSON *it;
     for(it=ids->child;it;it=it->next,index++)if(!strcmp(it->valuestring,active))return index;
@@ -347,8 +381,14 @@ static void draw_panel(Desk *d,Canvas *c){
     label(c,"home-panel-title",(Box){box.x+20,box.y+10,box.w-40,42},controls[panel-1],21,c->palette->ink,"left");
     if(panel==BRIGHTNESS){
         Box s=slider(box);cJSON *n;
+        DeskBatteryView b=desk_battery_view();
+        if(power_limited(&b)){
+            snprintf(value,sizeof value,"%s上限 %d%%",b.source==DESK_POWER_DATA?"DATA · ":"当前",b.brightness_cap);
+            label(c,"home-brightness-limit",(Box){box.x+77,box.y+14,228,32},value,16,c->palette->muted,"center");
+        }
         snprintf(value,sizeof(value),"%d%%",brightness(d));
-        label(c,"home-brightness-value",(Box){box.x+110,box.y+10,box.w-135,40},value,20,c->palette->ink,"right");
+        int inset=power_limited(&b)?307:110;
+        label(c,"home-brightness-value",(Box){box.x+inset,box.y+10,box.w-inset-25,40},value,20,c->palette->ink,"right");
         s.y+=21;s.h=7;n=node(c,"progress","home-brightness-slider",s,c->palette->ink);
         cJSON_AddNumberToObject(n,"value",(brightness(d)-5)/95.);cJSON_AddStringToObject(n,"background",c->palette->track);
         cJSON_AddNumberToObject(n,"radius",4*c->scale);cJSON_AddNumberToObject(n,"knobRadius",SLIDER_KNOB_RADIUS*c->scale);
@@ -467,6 +507,8 @@ cJSON *desk_home_scene(Desk *d){
     c.scale=fmin(c.sx,c.sy);d->home.audio_visible=0;
     cJSON_AddNumberToObject(scene,"width",d->width);cJSON_AddNumberToObject(scene,"height",d->height);cJSON_AddStringToObject(scene,"background",c.palette->page);
     label(&c,"home-brand",(Box){34,22,68,48},"DSC",27,c.palette->ink,"left");
+    DeskBatteryView battery=desk_battery_view();
+    int fitted=battery.state!=DESK_BATTERY_NONE;
     {
         struct tm local;char date[80]="等待时间同步",time_text[16]="--:--";
         static const char *week[]={"日","一","二","三","四","五","六"};
@@ -474,32 +516,17 @@ cJSON *desk_home_scene(Desk *d){
             snprintf(date,sizeof(date),"%d 年 %d 月 %d 日  ·  星期%s",local.tm_year+1900,local.tm_mon+1,local.tm_mday,week[local.tm_wday]);
             snprintf(time_text,sizeof(time_text),"%02d:%02d",local.tm_hour,local.tm_min);
         }
-        DeskBatteryView battery=desk_battery_view();
-        int fitted=battery.state!=DESK_BATTERY_NONE;
-        label(&c,"home-header-date",(Box){112,32,fitted?247:430,34},date,18,c.palette->muted,"left");
-        if(fitted){
-            char metric[64]="电池  --";
-            const char *color=c.palette->muted;
-            if(battery.state==DESK_BATTERY_CHARGING){
-                snprintf(metric,sizeof metric,"充电 %.2f W  %.2f V",battery.charge_mw/1000.,battery.battery_mv/1000.);
-                color=c.palette->ink;
-            }else if(battery.state!=DESK_BATTERY_UNKNOWN){
-                const char *state=battery.state==DESK_BATTERY_FULL?"已充满":
-                    battery.state==DESK_BATTERY_EXTERNAL?"已接电":
-                    battery.state==DESK_BATTERY_FAULT?"电池异常":"电池";
-                snprintf(metric,sizeof metric,"%s  %.2f V",state,battery.battery_mv/1000.);
-                if(battery.state==DESK_BATTERY_FAULT)color=c.palette->offline;
-            }
-            label(&c,"home-header-battery",(Box){363,32,191,34},metric,17,color,"center");
-        }
-        label(&c,"home-header-time",(Box){752,22,172,48},time_text,27,c.palette->ink,"right");
+        label(&c,"home-header-date",(Box){112,32,430,34},date,18,c.palette->muted,"left");
+        if(fitted)cJSON_AddBoolToObject(scene,"batteryHeader",1);
+        label(&c,"home-header-time",fitted?(Box){773,26,77,43}:(Box){752,22,172,48},time_text,fitted?24:27,c.palette->ink,"right");
     }
     int grid=grid_mode(d)&&count>0;
     label(&c,"home-notifications",(Box){558,31,108,36},"通知",18,c.palette->ink,"center");
     if(d->unread)rect(&c,(Box){638,33,8,8},4,!strcmp(dj_str(d->settings,"theme","dark"),"dark")?"#8FC6FF":"#176BC0");
     rect(&c,(Box){670,34,1,23},0,c.palette->edge);
-    label(&c,"home-controls",(Box){678,31,125,36},"控制中心",18,c.palette->ink,"center");
-    icon(&c,NETWORK,973,43,*wifi_address(d)?c.palette->ink:c.palette->offline);
+    label(&c,"home-controls",(Box){678,31,fitted?95:125,36},"控制中心",18,c.palette->ink,"center");
+    icon(&c,NETWORK,fitted?header_data_wifi.x+header_data_wifi.w/2:973,43,*wifi_address(d)?c.palette->ink:c.palette->offline);
+    if(fitted)power_header(&c,&battery);
     if(*d->home.notice)label(&c,"home-notice",(Box){100,86,824,56},d->home.notice,17,c.palette->muted,"center");
     c.serial=300;
     cJSON_AddNumberToObject(scene,"deckStart",cJSON_GetArraySize(c.nodes));
@@ -708,8 +735,10 @@ static int tap(Desk *d,double x,double y,const HomeUpright *portrait,char *error
         cJSON *ev=dj_parse("{\"type\":\"click\"}");int ok=desk_event(d,ev,error);cJSON_Delete(ev);return ok;
     }
     double absolute_y=y;
-    if(y<82&&x>=558&&x<806)return center_open(d,x<670,error);
-    if(x>=935&&x<=1016&&y<82)return ui_open(d,1,error);
+    int fitted=dj_bool(d->frame,"batteryHeader",0);
+    if(y<82&&x>=558&&x<(fitted?773:806))return center_open(d,x<670,error);
+    if(fitted&&inside(header_battery,x,y))return ui_battery_open(d,error);
+    if(fitted?inside(header_data_wifi,x,y):(x>=935&&x<=1016&&y<82))return ui_open(d,1,error);
     if(portrait)y-=portrait->footer;
     if(inside(dock,x,y))for(i=0;i<7;i++)if(inside(cell(i),x,y))return open_panel(d,panels[i],error);
     if(h->panel){

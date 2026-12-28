@@ -16,7 +16,8 @@ NAMES=('monitor','copy','wifi','sun','volume-2','moon','settings','x',
        'memory-stick','thermometer','activity','network','file-text','square-check',
        'timer-reset','minus','plus','circle-play','fan','arrow-down','arrow-up',
        'map-pin','chevron-right','chevron-down','refresh-cw','wind','droplet','waves','thermometer-sun','cloud','cloud-sun','cloud-moon','cloud-rain','cloud-snow','cloud-fog','cloud-lightning','cloud-rain-wind','sunrise','sunset','gauge','eye','search','check','delete','locate-fixed','umbrella','navigation-2',
-       'pause','list','layout-grid','maximize','minimize','volume-x','gamepad-2','library','play','heart','info','history','trophy','shuffle','music','skip-back','skip-forward','disc-3','repeat','repeat-1')
+       'pause','list','layout-grid','maximize','minimize','volume-x','gamepad-2','library','play','heart','info','history','trophy','shuffle','music','skip-back','skip-forward','disc-3','repeat','repeat-1',
+       'battery','battery-charging','battery-warning')
 SIZE,OVERSAMPLE=64,8
 SCALE=SIZE*OVERSAMPLE/24
 OUT=ROOT/'assets/icons/lucide'

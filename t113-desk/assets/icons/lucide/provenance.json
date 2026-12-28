@@ -373,6 +373,21 @@
       "alphaSha256": "4a434eef313076d184c451864f047ae2a79bbccfe76ed7f54cfe3455ef9b5f53"
     },
     {
+      "name": "battery",
+      "svgSha256": "1a92398de3d4df902e5e105d9d42ed5bf74c766f3319276c753fa11963f97a55",
+      "alphaSha256": "41ab6aabcb812a20570f50af8ae25ba8087ed47451350d4cb86a3720729a7cf6"
+    },
+    {
+      "name": "battery-charging",
+      "svgSha256": "e14a3e6997da9f3b8a8d19e08117199b84fef1d8822433f007995ec93894c5bb",
+      "alphaSha256": "3bc9610fa179103e8fdfe8631caee4faf483f0d0581eaf07599064143e3b6294"
+    },
+    {
+      "name": "battery-warning",
+      "svgSha256": "cdf49226b80f9a5ce7cb1e0a5c0dfa1f5b2e0e6bd335d88f997d80aa9e53ce1e",
+      "alphaSha256": "541bbb4b75ca7038b133236bee56d2fba820aac0837e0e0a68240058b23472ab"
+    },
+    {
       "name": "gpu",
       "source": "DSC",
       "svgSha256": "5c1aa8c27797b7f01c3d5c7da8fa2f5f3aa9156534455e837042a0874e649642",

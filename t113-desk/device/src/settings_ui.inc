@@ -1,7 +1,7 @@
 /* Full-screen settings and Wi-Fi share the home renderer and action map. */
 #include "wifi_control.inc"
 #include "key_grid.h"
-enum { UI_DISPLAY,UI_DESKTOP,UI_SAVER,UI_STREAM,UI_WIFI,UI_JOIN,UI_WELCOME,UI_GUIDE,UI_PAIR,UI_CHECK,UI_COLORS,UI_RECOVERY,UI_ERASE,UI_CONFIRM,UI_CONTROL,UI_NOTICES,UI_ZONES,UI_SLEEP_WINDOW,UI_TOUCH_TEST,UI_DIRECT };
+enum { UI_DISPLAY,UI_DESKTOP,UI_SAVER,UI_STREAM,UI_WIFI,UI_JOIN,UI_WELCOME,UI_GUIDE,UI_PAIR,UI_CHECK,UI_COLORS,UI_RECOVERY,UI_ERASE,UI_CONFIRM,UI_CONTROL,UI_NOTICES,UI_ZONES,UI_SLEEP_WINDOW,UI_TOUCH_TEST,UI_DIRECT,UI_BATTERY };
 typedef struct {
     int page,direct_from,network_page,network_from,editing,manual,shift,symbol,confirm;
     int wizard,safe,check_from,sheet,color,paired;
@@ -10,6 +10,9 @@ typedef struct {
     uint64_t reveal_until;
     int notice_page,zone_from,region,zone_page;
     int sleep_start,sleep_end;
+    int battery_from,battery_focus;
+    uint64_t battery_next;
+    DeskBatteryView battery;
     DeskTouchPoint touches[10];
     int touch_count,touch_peak,touch_capacity,touch_dirty;
     uint64_t touch_draw_at;
@@ -96,6 +99,7 @@ static void ui_page(Desk *d,int page);
 #include "direct_ui.inc"
 #include "zone_ui.inc"
 #include "sleep_ui.inc"
+#include "power_ui.inc"
 static void ui_settings(Desk *d,SettingsUI *u,SettingsCanvas *v){
     cJSON *cfg=d->settings,*idle=dj_get(cfg,"idleClock"),*mirror=dj_get(cfg,"secondaryDisplay");
     const char *tabs[]={"显示","桌面","屏保","副屏"};
@@ -104,7 +108,7 @@ static void ui_settings(Desk *d,SettingsUI *u,SettingsCanvas *v){
     ui_button(v,"network",(Box){816,12,180,48},"无线网络  ›",0);
     rect(&v->c,(Box){28,84,968,ui_row_y(v,6)-84},16,v->panel);
     if(u->page==UI_DISPLAY){
-        ui_step(v,0,"屏幕亮度","brightness",(int)dj_num(cfg,"brightness",50),"%");
+        ui_power_setting(u,v,0,(int)dj_num(cfg,"brightness",50));
         ui_options(v,1,"主题","theme",!strcmp(dj_str(cfg,"theme","dark"),"light"),2,(const char*[]){"深色","浅色"});
         ui_options(v,2,"旋转方式","rotation",d->orientation.enabled?(d->orientation.landscape_only?1:2):0,3,(const char*[]){"锁定","上下翻转","四向自动"});
         ui_options(v,3,"固定方向","angle",d->orientation.enabled?-1:desk_rotation(d)/90,4,(const char*[]){"0°","90°","180°","270°"});
@@ -223,6 +227,15 @@ static void ui_join(SettingsUI *u,SettingsCanvas *v){
 }
 #include "lifecycle_ui.inc"
 #include "centers.inc"
+static int ui_battery_open(Desk *d,char *err){
+    SettingsUI *u=d->settings_ui;
+    int from=u?u->page:-1;
+    if(!u)u=stage_alloc(d);
+    if(!u){snprintf(err,DESK_ERR,"内存不足");return 0;}
+    u->battery_from=from;u->battery_focus=d->home.option;
+    ui_page(d,UI_BATTERY);return desk_render(d,err);
+}
+static int ui_power_page(int page){return page==UI_DISPLAY||page==UI_CONTROL||page==UI_BATTERY;}
 cJSON *desk_ui_scene(Desk *d){
     SettingsUI *u=d->settings_ui;double scale=d->width/1024.;int dark=strcmp(dj_str(d->settings,"theme","dark"),"light")!=0;
     cJSON *scene=cJSON_CreateObject();SettingsCanvas v={.dark=dark,.height=(int)lround(d->height/scale),
@@ -253,7 +266,12 @@ cJSON *desk_ui_scene(Desk *d){
     else if(*msg)ui_text(&v,"settings-message",(Box){branded?203:322,12,msgw,44},msg,18,v.muted);
     if(u->page==UI_GUIDE||u->page==UI_PAIR)stage_progress(&v,u->page==UI_GUIDE?1:3);
     if(u->page==UI_WIFI&&u->wizard){stage_progress(&v,2);stage_footer(&v);}
-    if(u->page==UI_CONTROL||u->page==UI_NOTICES){
+    if(ui_power_page(u->page)){
+        u->battery=desk_battery_view();u->battery_next=desk_millis()+1000;
+    }
+    if(u->page==UI_BATTERY){
+        ui_battery_scene(d,u,&v);
+    }else if(u->page==UI_CONTROL||u->page==UI_NOTICES){
         cJSON_AddBoolToObject(scene,"center",1);center_scene(d,u,&v);
         cJSON_AddNumberToObject(scene,"networkPage",u->notice_page);
     }else if(u->page==UI_SLEEP_WINDOW){
@@ -306,6 +324,11 @@ int desk_ui_refresh(Desk *d,uint64_t now){
         if(u->reveal_until&&now>=u->reveal_until){u->reveal_until=0;update=1;}
         return update;
     }
+    if(ui_power_page(u->page)&&now>=u->battery_next){
+        u->battery_next=now+1000;
+        DeskBatteryView next=desk_battery_view();
+        if(ui_battery_changed(&u->battery,&next,u->page==UI_BATTERY))return 1;
+    }
     if(u->page==UI_TOUCH_TEST)return u->touch_dirty&&now>=u->touch_draw_at;
     if(u->page==UI_ZONES)return u->zone_minute!=(int64_t)time(NULL)/60;
     if(u->page==UI_NOTICES&&u->notices_seen!=d->notice_revision)return 1;
@@ -353,6 +376,13 @@ static void ui_toggle(cJSON *o,const char *key){dj_set(o,key,cJSON_CreateBool(!d
 int desk_ui_action(Desk *d,const char *id,char *err){
     SettingsUI *u=d->settings_ui;Wifi *w=&u->wifi;u->message[0]=0;
     int prev=u->confirm;u->confirm=0;
+    if((u->page==UI_CONTROL||u->page==UI_DISPLAY)&&!strcmp(id,"battery")&&u->battery.state!=DESK_BATTERY_NONE)
+        return ui_battery_open(d,err);
+    if(u->page==UI_BATTERY&&!strcmp(id,"back")){
+        if(u->battery_from<0)desk_ui_close(d);
+        else{ui_page(d,u->battery_from);d->home.option=u->battery_focus;}
+        return desk_render(d,err);
+    }
     if(!strcmp(id,"power")&&(u->page<=UI_STREAM||u->page==UI_CONTROL)){
         uint64_t now=desk_millis();
         if(prev==3&&now-u->armed>=250&&now-u->armed<6000){

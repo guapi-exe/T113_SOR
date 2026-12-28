@@ -23,7 +23,7 @@ export interface SceneNode {
   motion?: 'selection' | 'action-focus'; focusInset?: number;
   align?: 'left' | 'center' | 'right'; strokeWidth?: number;
   centered?: boolean; knobRadius?: number;
-  icon?: 'monitor' | 'copy' | 'wifi' | 'sun' | 'volume-2' | 'moon' | 'settings' | 'x' | 'chevron-left' | 'clock' | 'hourglass' | 'timer' | 'alarm-clock' | 'cpu' | 'memory-stick' | 'thermometer' | 'activity' | 'network' | 'file-text' | 'square-check' | 'timer-reset' | 'minus' | 'plus' | 'circle-play' | 'gpu' | 'fan' | 'arrow-down' | 'arrow-up' | 'pause' | 'list' | 'layout-grid' | 'maximize' | 'minimize' | 'volume-x' | 'gamepad-2' | 'library' | 'play' | 'heart' | 'info' | 'history' | 'trophy' | 'shuffle' | 'chevron-right' | 'chevron-down' | 'refresh-cw' | 'music' | 'skip-back' | 'skip-forward' | 'disc-3' | 'repeat' | 'repeat-1';
+  icon?: 'monitor' | 'copy' | 'wifi' | 'sun' | 'volume-2' | 'moon' | 'settings' | 'x' | 'chevron-left' | 'clock' | 'hourglass' | 'timer' | 'alarm-clock' | 'cpu' | 'memory-stick' | 'thermometer' | 'activity' | 'network' | 'file-text' | 'square-check' | 'timer-reset' | 'minus' | 'plus' | 'circle-play' | 'gpu' | 'fan' | 'arrow-down' | 'arrow-up' | 'pause' | 'list' | 'layout-grid' | 'maximize' | 'minimize' | 'volume-x' | 'gamepad-2' | 'library' | 'play' | 'heart' | 'info' | 'history' | 'trophy' | 'shuffle' | 'chevron-right' | 'chevron-down' | 'refresh-cw' | 'music' | 'skip-back' | 'skip-forward' | 'disc-3' | 'repeat' | 'repeat-1' | 'battery' | 'battery-charging' | 'battery-warning';
   rangeMin?: number; rangeMax?: number; xValues?: number[];
   palette?: string[]; startWeekday?: number; cellGap?: number;
   series?: SceneSeries[]; variant?: 'stacked' | 'candles'; bucketSize?: number;

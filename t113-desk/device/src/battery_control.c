@@ -1,5 +1,6 @@
 #include "battery_control.h"
 #include <string.h>
+#include <math.h>
 
 /* SGM41542S, July 2025, register tables 00, 01, 02, 08-0B and 11-19.
  * No write interface is exposed through HTTP. Never write VREG, ILIM,
@@ -108,6 +109,16 @@ static int acquire(BatBus *b,BatSample *s)
     return 1;
 }
 
+/* A POWER unplug need not change PD13 if DATA is still attached. Poll
+ * read-only REG08 between slow ADC samples, never clear latched REG09. */
+int bat_power_good(BatBus *b)
+{
+    uint8_t value;
+    if (!rd(b,STATUS,&value)) return 0;
+    unsigned src=value>>5;
+    return src && src!=4 && src!=7 && (value&4);
+}
+
 static void reset_ramp(BatControl *c)
 {
     c->applied_ma=0; c->stable=0; c->step_ms=0; c->watchdog_ms=0;
@@ -182,6 +193,7 @@ void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample 
         s->charge_limit<BAT_TARGET_MA) {
         backoff(c,b,s,"charger-settings"); return;
     }
+    if (c->inhibit_ramp) { backoff(c,b,s,"energy-guard"); return; }
     if (!l->pack_ma) { backoff(c,b,s,"unverified-pack-or-source"); return; }
     if (s->phase!=2 || s->vbat_mv<3300 || s->vbat_mv>4240) {
         backoff(c,b,s,"not-fast-charge"); return;
@@ -252,18 +264,115 @@ static int charge_mw(const BatSample *s)
     return (s->vbat_mv*251*s->reg[IBAT]+5000)/10000;
 }
 
+/* V2 R74=9.1k to REGN, R75=220k parallel to the pack thermistor.
+ * Only report a temperature when the pack type and thermal contact are
+ * known. The saturated ends of the TS ADC are not temperatures. */
+int bat_cell_temperature(unsigned code)
+{
+    if (!code || code>=111) return DESK_BATTERY_TEMP_UNKNOWN;
+    double t=(21000.0+543.0*code)/100000.0;
+    double conductance=(1.0-t)/(9100.0*t)-1.0/220000.0;
+    if (conductance<=0) return DESK_BATTERY_TEMP_UNKNOWN;
+    double celsius=1.0/(1.0/298.15+log(1.0/(10000.0*conductance))/3950.0)-273.15;
+    if (!isfinite(celsius) || celsius < -50 || celsius>125) return DESK_BATTERY_TEMP_UNKNOWN;
+    return (int)lround(celsius*10.0);
+}
+
+/* PD13 is U76 ST inverted by Q2; low means direct input was selected.
+ * U73 sees POWER, not the raw DATA rail. A configured host is affirmative
+ * evidence only: a charge-only cable has no USB enumeration. */
+DeskPowerSource bat_source(int fresh,int power,int pd13,int configured)
+{
+    if (!fresh || (pd13!=0 && pd13!=1)) return DESK_POWER_UNKNOWN;
+    if (power) return configured==1?DESK_POWER_BOTH:DESK_POWER_POWER;
+    if (!pd13) return DESK_POWER_DATA;
+    if (configured==1) return DESK_POWER_UNKNOWN;
+    return DESK_POWER_BATTERY;
+}
+
+const char *bat_source_name(DeskPowerSource source)
+{
+    static const char *const names[]={"unknown","battery","data","power","both"};
+    return (unsigned)source<sizeof names/sizeof *names?names[source]:names[0];
+}
+
+static int ntc_state(int code)
+{
+    static const int states[]={BAT_GUARD_NTC_NORMAL,BAT_GUARD_NTC_INVALID,
+        BAT_GUARD_NTC_WARM,BAT_GUARD_NTC_COOL,BAT_GUARD_NTC_INVALID,
+        BAT_GUARD_NTC_COLD,BAT_GUARD_NTC_HOT,BAT_GUARD_NTC_INVALID};
+    return states[code&7];
+}
+
+void bat_observe(BatSample *s,BatGuard *g,uint64_t now,int pd13,int usb,int rail_drop,
+                 int verified,int requested,int actual)
+{
+    s->pd13=pd13; s->usb=usb; s->rail_drop=rail_drop;
+    s->requested=requested; s->actual=actual;
+    s->source=bat_source(s->fresh,s->power,pd13,usb);
+    s->temp_verified=verified;
+    s->temperature_dc=verified && s->fresh ? bat_cell_temperature(s->reg[TS]) : DESK_BATTERY_TEMP_UNKNOWN;
+    s->ntc=ntc_state(s->reg[FAULT]);
+    /* Read latched and live fault codes separately: ORing two different
+     * NTC codes would create a third, unrelated status. */
+    int ntc=s->ntc,previous=ntc_state(s->history);
+    if (!ntc || (ntc<BAT_GUARD_NTC_COLD && previous>=BAT_GUARD_NTC_COLD)) ntc=previous;
+    if (s->fresh && (!s->reg[TS] || s->reg[TS]>=111)) s->ntc=ntc=BAT_GUARD_NTC_INVALID;
+    BatGuardInput in={
+        .source=s->source,.fresh=s->fresh,.vbat_mv=s->vbat_mv,
+        .vbus_mv=s->power?s->vbus_mv:-1,.charging=charging(s),
+        .full=s->power && s->phase==3,.charge_ma=charging(s)?s->charge_ma:-1,
+        .temperature_dc=s->temperature_dc,.temp_verified=s->temp_verified,
+        .thermal=!!(s->reg[STATUS]&2),.vdpm=s->power && (s->reg[DPM]&64),
+        .idpm=s->power && (s->reg[DPM]&32),.ntc=ntc,
+        .fault=!!(((s->reg[FAULT]|s->history)&0x78) || (s->reg[DPM]&4) || s->charge_ma>1620),
+        .brightness=actual,.requested=requested,.rail_drop=rail_drop || (s->power && pd13==1)
+    };
+    s->guard=bat_guard_update(g,now,&in);
+}
+
+/* The guard can veto a ramp and reduce the current, never grant a ramp.
+ * REG01 CHG_CONFIG, JEITA and all hardware cutoffs remain hardware owned. */
+int bat_derate(BatControl *c,BatBus *bus,BatSample *s,uint64_t now)
+{
+    c->inhibit_ramp=s->guard.derate || s->guard.unsafe;
+    if (!c->inhibit_ramp || !s->fresh || !s->power) return 1;
+    if (c->retry_ms<now+3000) c->retry_ms=now+3000;
+    if (s->input_limit<=BAT_BASE_MA && !c->owns_input) return 1;
+    backoff(c,bus,s,"energy-guard");
+    return s->fresh;
+}
+
 DeskBatteryView bat_view(const BatSample *s,uint64_t age)
 {
-    DeskBatteryView v={0};
+    DeskBatteryView v={.charge_mw=-1,.percent=-1,.temperature_dc=DESK_BATTERY_TEMP_UNKNOWN,.charge_ma=-1,
+        .input_mv=-1,.brightness_cap=8,.brightness_effective=-1,.brightness_requested=-1,
+        .limit_reason="startup"};
+    if (s->guard.limit_reason) {
+        v.brightness_requested=s->requested;
+        v.limit_reason="sensor-fault";
+    }
     if (!is_fresh(s,age)) {
         if (s->reason || s->present) v.state=DESK_BATTERY_UNKNOWN;
         return v;
     }
     v.battery_mv=s->vbat_mv;
+    v.source=s->source;
+    if (s->guard.limit_reason) {
+        v.brightness_effective=s->actual;
+        v.brightness_cap=s->guard.brightness_cap;
+        v.limit_reason=s->guard.limit_reason;
+        v.temp_verified=s->temp_verified && s->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
+        v.temperature_dc=s->temperature_dc;
+        v.percent=s->guard.percent;
+    }
+    if (s->power) v.input_mv=s->vbus_mv;
     if (s->reg[FAULT]&0x7f) v.state=DESK_BATTERY_FAULT;
-    else if (!s->power) v.state=DESK_BATTERY_ONLY;
+    else if (!s->power) v.state=s->source==DESK_POWER_DATA?DESK_BATTERY_EXTERNAL:
+        (s->guard.limit_reason && s->source==DESK_POWER_UNKNOWN?DESK_BATTERY_UNKNOWN:DESK_BATTERY_ONLY);
     else if (charging(s)) {
         v.state=DESK_BATTERY_CHARGING;
+        v.charge_ma=s->charge_ma;
         v.charge_mw=charge_mw(s);
     } else v.state=s->phase==3?DESK_BATTERY_FULL:DESK_BATTERY_EXTERNAL;
     return v;
@@ -281,6 +390,30 @@ cJSON *bat_snapshot(const BatSample *s,uint64_t age)
     cJSON_AddBoolToObject(out,"present",s->present);
     cJSON_AddBoolToObject(out,"fresh",fresh);
     cJSON_AddStringToObject(out,"reason",s->fresh && !fresh?"stale":(s->reason?s->reason:"not-fitted"));
+    if (s->present || s->reason) {
+        DeskBatteryView v=bat_view(s,age);
+        cJSON_AddStringToObject(out,"source",bat_source_name(v.source));
+        cJSON_AddNumberToObject(out,"brightnessCap",v.brightness_cap);
+        cJSON_AddStringToObject(out,"limitReason",v.limit_reason);
+        if (v.brightness_requested>=0) cJSON_AddNumberToObject(out,"requestedBrightness",v.brightness_requested);
+        if (v.brightness_effective>=0) cJSON_AddNumberToObject(out,"effectiveBrightness",v.brightness_effective);
+        if (v.percent>=0) {
+            cJSON_AddNumberToObject(out,"batteryPercent",v.percent);
+            cJSON_AddStringToObject(out,"estimateMethod","terminal-voltage");
+        }
+        cJSON_AddBoolToObject(out,"temperatureVerified",v.temp_verified);
+        if (v.temp_verified) cJSON_AddNumberToObject(out,"batteryTemperatureC",v.temperature_dc/10.0);
+        if (fresh && s->guard.limit_reason) {
+            static const char *const ntc[]={"normal","cool","warm","cold","hot","invalid"};
+            cJSON_AddStringToObject(out,"ntcStatus",ntc[s->ntc]);
+            cJSON_AddBoolToObject(out,"thermalRegulation",s->reg[STATUS]&2);
+            cJSON_AddBoolToObject(out,"voltageLimited",s->power && (s->reg[DPM]&64));
+            cJSON_AddBoolToObject(out,"powerRestricted",s->guard.derate);
+            cJSON_AddBoolToObject(out,"safetyAlert",s->guard.unsafe);
+            if (s->pd13>=0) cJSON_AddBoolToObject(out,"directSupply",!s->pd13);
+            if (s->usb>=0) cJSON_AddBoolToObject(out,"usbConfigured",s->usb);
+        }
+    }
     if (!fresh) return out;
     cJSON_AddNumberToObject(out,"ageMs",(double)age);
     cJSON_AddBoolToObject(out,"powerConnected",s->power);

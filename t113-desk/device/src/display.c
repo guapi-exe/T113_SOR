@@ -1,4 +1,5 @@
 #include "desk.h"
+#include "desk_battery.h"
 #include "pocket.h"
 #include "time_zones.h"
 #include <math.h>
@@ -90,12 +91,20 @@ void desk_display_init(Desk *d,uint64_t mono,time_t wall){
     idle_window(d->settings,s,&local,offset,mono);
 }
 int desk_display_update_at(Desk *d,uint64_t mono,time_t wall){
-    DeskDisplay *s=&d->display;cJSON *idle=dj_get(d->settings,"idleClock");struct tm local;int old_state,old_effective,old_valid,target,dirty=0,offset=0;double duration,age;
+    DeskDisplay *s=&d->display;cJSON *idle=dj_get(d->settings,"idleClock");struct tm local;int old_state,old_valid,target,dirty=0,offset=0;double duration,age;
     if(!s->initialized)desk_display_init(d,mono,wall);
-    old_state=s->state;old_effective=s->effective;old_valid=s->clock_valid;s->now=mono;s->wall=wall;s->warning[0]=0;s->clock_valid=desk_local_time(dj_str(d->settings,"timeZone","UTC"),wall,&local,&offset);
+    old_state=s->state;old_valid=s->clock_valid;s->now=mono;s->wall=wall;s->warning[0]=0;s->clock_valid=desk_local_time(dj_str(d->settings,"timeZone","UTC"),wall,&local,&offset);
     int changed_window=idle_window(d->settings,s,&local,offset,mono);
+    int cards=!strcmp(dj_str(d->settings,"mode","cards"),"cards");
+    /* Report the user's intent independently of sleep fades and hard clamps.
+     * The side-screen process owns the PWM when the desktop is extended. */
+    int requested=cards && d->home.brightness>0?d->home.brightness:(int)dj_num(d->settings,"brightness",35);
+    if(s->brightness_request!=requested){
+        s->brightness_request=requested;
+        desk_battery_brightness(requested,-1);
+    }
     if(mono<s->last_update){s->last_activity=mono;s->transition_start=mono;s->next_frame=mono;}
-    if(strcmp(dj_str(d->settings,"mode","cards"),"cards")){
+    if(!cards){
         s->state=DESK_DISPLAY_ACTIVE;s->reason=DESK_REASON_ACTIVITY;s->last_activity=mono;s->last_update=mono;s->idle_phase="busy";return old_state!=s->state;
     }
     int busy=desk_pocket_playing(d)||d->tv!=NULL||d->cast_sequence||d->clock_notice_visible;
@@ -114,7 +123,7 @@ int desk_display_update_at(Desk *d,uint64_t mono,time_t wall){
     }
     s->idle_phase=s->standby?"standby":s->reason==DESK_REASON_MANUAL?"manual":busy?"busy":!enabled?"disabled":
         outside?(s->clock_valid?"awake":"waiting"):s->reason==DESK_REASON_IDLE?"idle":"counting";
-    target=d->home.brightness>0?d->home.brightness:(int)dj_num(d->settings,"brightness",35);
+    target=requested;
     if(s->state==DESK_DISPLAY_OFF)target=0;
     else if(s->state==DESK_DISPLAY_CLOCK){int low=(int)dj_num(idle,"brightness",8);if(target>low)target=low;}
     if(target!=s->target){s->target=target;s->transition_from=s->effective;s->transition_start=mono;}
@@ -127,7 +136,12 @@ int desk_display_update_at(Desk *d,uint64_t mono,time_t wall){
     if(!target||duration<=0||age>=duration)s->effective=target;
     else s->effective=(int)lround(s->transition_from+(target-s->transition_from)*age/duration);
     if(s->effective<0)s->effective=0;if(s->effective>100)s->effective=100;
-    if(old_effective!=s->effective||d->backlight_last<0){char error[DESK_ERR];if(!desk_backlight_level(d,(unsigned)s->effective,error))snprintf(s->warning,sizeof(s->warning),"%s",error);}
+    /* Clamp AFTER fading so a cap drop does not spend two seconds above
+     * the new limit. Reapply when the ceiling changes with no UI input. */
+    int cap=desk_battery_cap();
+    int actual=s->effective>cap?cap:s->effective;
+    if(d->backlight_last!=actual){char error[DESK_ERR];if(!desk_backlight_level(d,(unsigned)s->effective,error))snprintf(s->warning,sizeof(s->warning),"%s",error);}
+    if(d->backlight_last>=0) s->effective=d->backlight_last;
     if(!s->clock_valid)snprintf(s->warning,sizeof(s->warning),"Device clock is not initialized");
     if(s->state!=old_state){s->next_frame=mono;dirty=1;}
     if(s->state==DESK_DISPLAY_CLOCK){
@@ -186,9 +200,24 @@ int desk_display_action(Desk *d,const char *action,char *error){
 }
 cJSON *desk_display_status(Desk *d){
     DeskDisplay *s=&d->display;cJSON *v=cJSON_CreateObject();static const char *states[]={"active","clock","off"},*reasons[]={"activity","idle","manual"};
+    int level=s->effective,target=s->target;
+    if(desk_battery_v2()){
+        DeskBatteryView battery=desk_battery_view();
+        int requested=s->brightness_request>0?s->brightness_request:(int)dj_num(d->settings,"brightness",8);
+        int cap=desk_battery_cap();
+        if(strcmp(dj_str(d->settings,"mode","cards"),"cards")) {
+            target=requested;
+            level=battery.brightness_effective;
+            cJSON_AddBoolToObject(v,"brightnessMeasured",level>=0);
+            if(level<0) level=target<cap?target:cap;
+        }
+        cJSON_AddNumberToObject(v,"requestedBrightness",requested);
+        cJSON_AddNumberToObject(v,"brightnessCap",cap);
+        cJSON_AddStringToObject(v,"limitReason",battery.limit_reason?battery.limit_reason:"startup");
+    }
     if(s->idle_phase)cJSON_AddStringToObject(v,"idlePhase",s->idle_phase);
     cJSON_AddBoolToObject(v,"canStandby",(d->gpio_fd>=0||d->headless)&&!strcmp(dj_str(d->settings,"mode","cards"),"cards"));
-    cJSON_AddStringToObject(v,"state",states[s->state]);cJSON_AddStringToObject(v,"reason",reasons[s->reason]);cJSON_AddNumberToObject(v,"effectiveBrightness",s->effective);cJSON_AddNumberToObject(v,"targetBrightness",s->target);cJSON_AddNumberToObject(v,"idleSeconds",(double)(elapsed(s->now,s->last_activity)/1000));if(*s->warning)cJSON_AddStringToObject(v,"warning",s->warning);else cJSON_AddNullToObject(v,"warning");return v;
+    cJSON_AddStringToObject(v,"state",states[s->state]);cJSON_AddStringToObject(v,"reason",reasons[s->reason]);if(level>=0)cJSON_AddNumberToObject(v,"effectiveBrightness",level);else cJSON_AddNullToObject(v,"effectiveBrightness");cJSON_AddNumberToObject(v,"targetBrightness",target);cJSON_AddNumberToObject(v,"idleSeconds",(double)(elapsed(s->now,s->last_activity)/1000));if(*s->warning)cJSON_AddStringToObject(v,"warning",s->warning);else cJSON_AddNullToObject(v,"warning");return v;
 }
 static void text_node(cJSON *nodes,const char *id,const char *text,int x,int y,int w,int h,int size,const char *color){cJSON *n=cJSON_CreateObject();cJSON_AddStringToObject(n,"id",id);cJSON_AddStringToObject(n,"type","text");cJSON_AddStringToObject(n,"text",text);cJSON_AddStringToObject(n,"color",color);cJSON_AddStringToObject(n,"align","center");cJSON_AddNumberToObject(n,"x",x);cJSON_AddNumberToObject(n,"y",y);cJSON_AddNumberToObject(n,"width",w);cJSON_AddNumberToObject(n,"height",h);cJSON_AddNumberToObject(n,"fontSize",size);cJSON_AddItemToArray(nodes,n);}
 cJSON *desk_display_scene(Desk *d,int width,int height){

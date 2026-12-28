@@ -30,7 +30,7 @@ typedef struct DeskCard {
 enum DeskDisplayState { DESK_DISPLAY_ACTIVE, DESK_DISPLAY_CLOCK, DESK_DISPLAY_OFF };
 enum DeskDisplayReason { DESK_REASON_ACTIVITY, DESK_REASON_IDLE, DESK_REASON_MANUAL };
 typedef struct DeskDisplay {
-    int initialized,standby,state,reason,target,effective,transition_from,clock_valid;
+    int initialized,standby,state,reason,target,effective,transition_from,clock_valid,brightness_request;
     uint64_t last_activity,now,last_update,transition_start,next_frame;
     time_t wall,last_frame_wall;
     int window_key; /* 0: unrestricted; positive: configured daily interval */

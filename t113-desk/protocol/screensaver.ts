@@ -33,6 +33,12 @@ export interface DisplayRuntimeState {
   reason: 'activity' | 'idle' | 'manual';
   effectiveBrightness: number;
   targetBrightness: number;
+  /** V2 preserves the user's setting across idle fades and power limits. */
+  requestedBrightness?: number;
+  brightnessCap?: number;
+  limitReason?: string;
+  /** False when receiver PWM readback is unavailable (effective is an estimate). */
+  brightnessMeasured?: boolean;
   idleSeconds: number;
   idlePhase?: 'disabled' | 'busy' | 'awake' | 'waiting' | 'counting' | 'idle' | 'manual' | 'standby' | null;
   canStandby?: boolean;

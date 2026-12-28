@@ -71,12 +71,82 @@ static void check_report(BatSample *s)
     cJSON_Delete(j);
 }
 
+static void check_energy(BatLimits ok)
+{
+    CHECK(bat_source(0,0,0,1)==DESK_POWER_UNKNOWN);
+    CHECK(bat_source(1,1,-1,0)==DESK_POWER_UNKNOWN);
+    CHECK(bat_source(1,0,1,0)==DESK_POWER_BATTERY);
+    CHECK(bat_source(1,0,1,1)==DESK_POWER_UNKNOWN);
+    CHECK(bat_source(1,0,0,-1)==DESK_POWER_DATA);
+    CHECK(bat_source(1,0,0,1)==DESK_POWER_DATA);
+    CHECK(bat_source(1,1,0,0)==DESK_POWER_POWER);
+    CHECK(bat_source(1,1,0,1)==DESK_POWER_BOTH);
+    CHECK(bat_cell_temperature(57)>=241 && bat_cell_temperature(57)<=245);
+    CHECK(bat_cell_temperature(62)>=216 && bat_cell_temperature(62)<=220);
+    CHECK(bat_cell_temperature(0)==DESK_BATTERY_TEMP_UNKNOWN);
+    CHECK(bat_cell_temperature(111)==DESK_BATTERY_TEMP_UNKNOWN);
+    Chip z=connected(); BatControl ctrl={0}; BatGuard g={0};
+    BatSample s=simulate(&z,&ctrl,ok,1,25); BatBus bus={&z,rd,wr,pause_mock};
+    CHECK(s.input_limit>500 && ctrl.owns_input);
+    unsigned before=z.writes;
+    CHECK(bat_power_good(&bus));
+    z.r[8]=0xb0;CHECK(!bat_power_good(&bus));
+    z.r[8]=0;CHECK(!bat_power_good(&bus));
+    z.r[8]=0xb4;z.no_ack=1;CHECK(!bat_power_good(&bus));z.no_ack=0;
+    CHECK(z.writes==before);
+    bat_observe(&s,&g,25000,0,1,0,0,80,8);
+    cJSON *j=bat_snapshot(&s,0);
+    CHECK(!strcmp(cJSON_GetObjectItem(j,"source")->valuestring,"both"));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(j,"powerConnected")));
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItem(j,"temperatureVerified")));
+    CHECK(!cJSON_GetObjectItem(j,"batteryTemperatureC"));
+    CHECK(cJSON_GetObjectItem(j,"batteryPercent")->valueint>50);
+    CHECK(cJSON_GetObjectItem(j,"chargeMw")->valueint==2300);cJSON_Delete(j);
+    bat_observe(&s,&g,26000,0,1,0,1,80,13);
+    j=bat_snapshot(&s,100);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(j,"temperatureVerified")));
+    CHECK(cJSON_GetObjectItem(j,"batteryTemperatureC")->valueint==24);cJSON_Delete(j);
+    j=bat_snapshot(&s,3501);
+    CHECK(!cJSON_GetObjectItem(j,"batteryTemperatureC") && !cJSON_GetObjectItem(j,"batteryPercent"));
+    CHECK(!cJSON_GetObjectItem(j,"effectiveBrightness") && cJSON_GetObjectItem(j,"brightnessCap")->valueint==8);
+    CHECK(cJSON_GetObjectItem(j,"requestedBrightness")->valueint==80);cJSON_Delete(j);
+    /* The control side already granted an increase; a new thermal event
+     * must revoke it even if the raw voltage alone looks good. */
+    s.reg[9]=6;bat_observe(&s,&g,27000,0,1,0,0,80,18);
+    CHECK(s.guard.unsafe && !strcmp(s.guard.limit_reason,"hot"));
+    CHECK(bat_derate(&ctrl,&bus,&s,27000) && ctrl.inhibit_ramp && z.r[0]==4 && !ctrl.owns_input);
+    z.r[0]=2;s.input_limit=300;
+    unsigned writes=z.writes;
+    CHECK(bat_derate(&ctrl,&bus,&s,28000) && z.r[0]==2 && z.writes==writes);
+    const int faults[]={2,3,5,6};const char *names[]={"warm","cool","cold","hot"};
+    for(int i=0;i<4;i++){
+        g=(BatGuard){0};s.reg[9]=(uint8_t)faults[i];bat_observe(&s,&g,29000,0,1,0,0,80,8);
+        j=bat_snapshot(&s,0);CHECK(!strcmp(cJSON_GetObjectItem(j,"ntcStatus")->valuestring,names[i]));
+        CHECK(s.guard.derate && !!s.guard.unsafe==(i>=2));cJSON_Delete(j);
+    }
+    g=(BatGuard){0};s.reg[9]=0;
+    for(int i=1;i<=45;i++)bat_observe(&s,&g,1000ull*i,1,1,0,0,80,8);
+    CHECK(s.guard.derate && s.guard.brightness_cap==8 && !strcmp(s.guard.limit_reason,"sag"));
+    g=(BatGuard){0};s.reg[0x15]=0;
+    bat_observe(&s,&g,30000,0,1,0,1,80,8);
+    CHECK(s.guard.unsafe && !bat_view(&s,0).temp_verified && s.ntc==BAT_GUARD_NTC_INVALID);
+    g=(BatGuard){0};s.reg[0x15]=62;s.power=0;s.phase=0;s.charge_ma=0;
+    for(int i=1;i<=40;i++)bat_observe(&s,&g,1000ull*i,0,0,0,0,80,35);
+    j=bat_snapshot(&s,0);
+    CHECK(!strcmp(cJSON_GetObjectItem(j,"source")->valuestring,"data"));
+    CHECK(cJSON_GetObjectItem(j,"brightnessCap")->valueint==35);
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItem(j,"powerConnected")) && !cJSON_GetObjectItem(j,"inputMw"));
+    CHECK(!cJSON_GetObjectItem(j,"chargeMw") && !cJSON_GetObjectItem(j,"chargeMa"));
+    cJSON_Delete(j);
+}
+
 int main(void)
 {
     BatLimits unknown=bat_parse_limits(NULL);
     BatLimits ok=bat_parse_limits("{\"qualified1S4200\":true,\"cellNtc10kB3950\":true,"
         "\"fixed5vSupply\":true,\"packContinuousChargeMa\":2000,\"supplyMa\":3000,\"systemPeakMa\":1300}");
     CHECK(ok.source_ma==3000 && ok.pack_ma==2000);
+    check_energy(ok);
     CHECK(!bat_parse_limits("{}").source_ma);
     CHECK(!bat_parse_limits("{\"fixed5vSupply\":true,\"packContinuousChargeMa\":2000}").source_ma);
     Chip z=connected(); BatControl ctrl={0};
@@ -169,13 +239,13 @@ int main(void)
     sample.phase=2;sample.reg[0x17]=23;
     DeskBatteryView view=bat_view(&sample,3500);
     CHECK(view.state==DESK_BATTERY_CHARGING && view.charge_mw==2300);
-    CHECK(bat_view(&sample,3501).state==DESK_BATTERY_UNKNOWN && bat_view(&sample,3501).charge_mw==0);
+    CHECK(bat_view(&sample,3501).state==DESK_BATTERY_UNKNOWN && bat_view(&sample,3501).charge_mw==-1);
     sample.phase=3;
-    CHECK(bat_view(&sample,0).state==DESK_BATTERY_FULL && !bat_view(&sample,0).charge_mw);
+    CHECK(bat_view(&sample,0).state==DESK_BATTERY_FULL && bat_view(&sample,0).charge_mw==-1);
     sample.reg[9]=0x10;
     CHECK(bat_view(&sample,0).state==DESK_BATTERY_FAULT);
     sample.reg[9]=0;sample.power=0;sample.phase=2;
-    CHECK(bat_view(&sample,0).state==DESK_BATTERY_ONLY && !bat_view(&sample,0).charge_mw);
+    CHECK(bat_view(&sample,0).state==DESK_BATTERY_ONLY && bat_view(&sample,0).charge_mw==-1);
     puts("PASS: DSC V2 charge policy, telemetry, faults, replug, derating and shutdown");
     return 0;
 }

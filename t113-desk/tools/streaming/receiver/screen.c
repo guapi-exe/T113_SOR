@@ -1,4 +1,5 @@
 #include "side.h"
+#include "../../../device/include/power_lease.h"
 #include "../../../device/include/wheel_power.h"
 #include "ui.inc"
 static void touch_route_locked(void);
@@ -17,7 +18,20 @@ static int pwm_write_ns(const char *attribute, unsigned value) {
     return write_value(attribute, text);
 }
 
+/* The controller still owns the user's preference, including during
+ * a preview. Never save a battery cap in the legacy settings file. */
+static int battery_v2, pwm_applied=-1;
+static unsigned pwm_requested;
 static int pwm_duty(unsigned percent) {
+    if (battery_v2) {
+        unsigned cap=(unsigned)dsc_energy_read(DSC_ENERGY_FILE,(uint64_t)millis());
+        unsigned actual=percent>cap?cap:percent;
+        if (pwm_applied!=(int)actual &&
+            pwm_write_ns(PWM "/pwm7/duty_cycle",backlight_period_ns*actual/100u)) return -1;
+        pwm_applied=(int)actual;
+        pwm_requested=percent;
+        return 0;
+    }
     return pwm_write_ns(PWM "/pwm7/duty_cycle", backlight_period_ns * percent / 100u);
 }
 
@@ -36,6 +50,7 @@ static int boot_light(void){
     return 1;
 }
 static int pwm_start(void) {
+    battery_v2=access("/etc/dsc-storage/battery-v2",F_OK)==0;
     if(boot_light()){
         if(pwm_duty(brightness))return -1;
         FILE *log=fopen("/tmp/t113-boot.log","a");
@@ -368,15 +383,19 @@ int main(int argc,char **argv){
     pthread_t input,network,controls;
     if(pthread_create(&input,NULL,input_thread,NULL)||pthread_create(&network,NULL,network_thread,ctx)||pthread_create(&controls,NULL,remote_control,ctx))return 10;
     printf("READY 2048x1536 GPIO PE10/PE2/PE11 USB %d WIFI %d\n",USB_PORT,WIFI_PORT);
-    long long next=millis()+5000;
+    long long next=millis()+5000, check_power=0;
     while(!stopping){
         struct pollfd p[2]={{ctl_fd,POLLIN,0},{wheel_pipe[0],POLLIN,0}};
-        if(poll(p,2,250)>0){
+        if(poll(p,2,battery_v2?120:250)>0){
             if(p[1].revents&POLLIN){uint8_t ev;while(read(wheel_pipe[0],&ev,1)==1)action_do((enum action)ev,1);}
             if(p[0].revents&POLLIN)serve_control();
         }
         /* Don't strand incoming coordinates behind a VE frame. */
         if(!pthread_mutex_trylock(&mx)){
+            if (battery_v2 && pwm_owned && millis()>=check_power) {
+                pwm_duty(pwm_requested);
+                check_power=millis()+100;
+            }
             monitor_tick(hud,transparency[alpha_index],mode,
                 !video_visible()?MONITOR_RGB:(usb_version==13?MONITOR_HEVC:MONITOR_AVC),
                 !page&&connected&&have_frame);

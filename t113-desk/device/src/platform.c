@@ -1,4 +1,5 @@
 #include "desk.h"
+#include "desk_battery.h"
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -141,6 +142,8 @@ static int reclaim_pwm(Desk *d){
 #endif
 int desk_backlight_level(Desk *d,unsigned brightness,char *error){
     if(brightness>100){snprintf(error,DESK_ERR,"Backlight percentage exceeds 100");return 0;}
+    unsigned cap=(unsigned)desk_battery_cap();
+    if(brightness>cap)brightness=cap;
     if(d->backlight_last==(int)brightness)return 1;
 #if defined(__linux__)
     if(!d->headless&&!d->backlight_owned)return 1;
@@ -151,6 +154,7 @@ int desk_backlight_level(Desk *d,unsigned brightness,char *error){
     (void)error;
 #endif
     d->backlight_last=(int)brightness;d->backlight_writes++;
+    desk_battery_brightness(-1,(int)brightness);
     return 1;
 }
 int desk_backlight_start(Desk *d,char *error){

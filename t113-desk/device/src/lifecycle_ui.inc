@@ -2,6 +2,7 @@
 static void ui_page(Desk *d,int page);
 static const char *stage_title(int page){
     switch(page){
+        case UI_BATTERY:return "电池管理";
         case UI_TOUCH_TEST:return "多点触控";
         case UI_SLEEP_WINDOW:return "屏保时段";
         case UI_ZONES:return "选择时区";
