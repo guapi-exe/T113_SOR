@@ -11,13 +11,18 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out',type=Path,default=ROOT/'.build/receiver-arm')
 parser.add_argument('--ve-bench',action='store_true',help='Also build the no-display ARM decoder benchmark')
 parser.add_argument('--reuse-font',action='store_true',help='Use the existing font_blob.h without regenerating it')
+parser.add_argument('--inputs',type=Path,default=ROOT/'.build',help='Directory holding the exported SDK subtrees')
+parser.add_argument('--compact-against',type=Path,help='Also build a delta launcher for this exact factory receiver')
 args=parser.parse_args()
+INPUTS=args.inputs.resolve()
 OUT=args.out.resolve()
-SDK=ROOT/'.build/home-charcoal/windows-cross-inputs'
-EXPORTED=ROOT/'.build/receiver-sdk'
+SDK=INPUTS/'home-charcoal/windows-cross-inputs'
+EXPORTED=INPUTS/'receiver-sdk'
 USR=EXPORTED/'Tina-Linux/out/t113-100ask/staging_dir/target/usr'
 TLS=EXPORTED/'build-cache/ipad4-display/side-screen/third_party/tls'
 LLVM=Path(os.environ['LOCALAPPDATA'])/'Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin'
+if args.compact_against and args.compact_against.resolve().is_relative_to(OUT):
+ raise SystemExit('Use a separate read-only factory input outside --out')
 OUT.mkdir(parents=True,exist_ok=True)
 def run(name,*args):subprocess.run([str(LLVM/(name+'.exe')),*map(str,args)],check=True)
 if not args.reuse_font:
@@ -46,7 +51,7 @@ for name in ['libvdecoder.so','libvideoengine.so','libMemAdapter.so']:
  (OUT/name).write_bytes(data)
 lib=SDK/'lib';target=OUT/'side-screen'
 def link_arm(target,objects):
- run('ld.lld',*(['--gc-sections'] if target.name=='ve_bench' else []),'-m','armelf_linux_eabi','--dynamic-linker','/lib/ld-musl-armhf.so.1','--dynamic-list='+str(SOURCE/'cedar-exports.list'),'--hash-style=both','--build-id=sha1','--eh-frame-hdr','-z','noexecstack','-o',target,lib/'crt1.o',lib/'crti.o',lib/'crtbegin.o',*objects,'--start-group',TLS/'lib/libssl.a',TLS/'lib/libcrypto.a',lib/'libgcc.a','--end-group','--allow-shlib-undefined','--as-needed','-L'+str(OUT),'-L'+str(ROOT/'.build/https-arm/lib'),'-L'+str(lib),'-l:libvdecoder.so','-l:libvideoengine.so','-l:libMemAdapter.so','-l:libz.so.1','-l:libgcc_s.so.1','-l:libc.so',lib/'crtend.o',lib/'crtn.o')
+ run('ld.lld',*(['--gc-sections'] if target.name=='ve_bench' else []),'-m','armelf_linux_eabi','--dynamic-linker','/lib/ld-musl-armhf.so.1','--dynamic-list='+str(SOURCE/'cedar-exports.list'),'--hash-style=both','--build-id=sha1','--eh-frame-hdr','-z','noexecstack','-o',target,lib/'crt1.o',lib/'crti.o',lib/'crtbegin.o',*objects,'--start-group',TLS/'lib/libssl.a',TLS/'lib/libcrypto.a',lib/'libgcc.a','--end-group','--allow-shlib-undefined','--as-needed','-L'+str(OUT),'-L'+str(INPUTS/'https-arm/lib'),'-L'+str(lib),'-l:libvdecoder.so','-l:libvideoengine.so','-l:libMemAdapter.so','-l:libz.so.1','-l:libgcc_s.so.1','-l:libc.so',lib/'crtend.o',lib/'crtn.o')
  run('llvm-strip','--strip-unneeded',target)
 link_arm(target,objects)
 info=subprocess.check_output([str(LLVM/'llvm-readelf.exe'),'-l','-d','-A',str(target)],text=True)
@@ -56,6 +61,30 @@ assert any('GLOBAL' in row and 'UND' not in row and 'SemTimedWait' in row for ro
 inputs=[TLS/'lib/libssl.a',TLS/'lib/libcrypto.a']+[USR/'lib'/n for n in ['libvdecoder.so','libvideoengine.so','libMemAdapter.so']]
 meta={'binarySha256':hashlib.sha256(target.read_bytes()).hexdigest(),'bytes':target.stat().st_size,'sources':{p.relative_to(SOURCE).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in SOURCE.rglob('*') if p.suffix in ('.c','.h','.inc','.list')},'sdkInputs':{str(p.relative_to(EXPORTED)):hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}}
 (OUT/'build.json').write_text(json.dumps(meta,indent=2),encoding='utf-8');print(json.dumps({'receiver':str(target),'sha256':meta['binarySha256'],'bytes':meta['bytes']}))
+
+
+if args.compact_against:
+ # Keep the full receiver. A device on a different factory image must use it.
+ base=args.compact_against.resolve(strict=True)
+ include=OUT/'receiver_delta.h'
+ if (SOURCE/include.name).exists():
+  raise SystemExit('Remove generated receiver_delta.h from the source directory')
+ launcher=OUT/'side-screen.compact'
+ if base in {target,launcher,include}:
+  raise SystemExit('Factory receiver must be outside the build products')
+ subprocess.run([sys.executable,str(SOURCE/'pack_delta.py'),str(base),str(target),str(include)],check=True)
+ obj=OUT/'compact_receiver.o'
+ run('clang',*flags,'-D_DEFAULT_SOURCE','-fdata-sections','-ffunction-sections','-I',OUT,
+     '-c',SOURCE/'compact_receiver.c','-o',obj)
+ run('ld.lld','-m','armelf_linux_eabi','--dynamic-linker','/lib/ld-musl-armhf.so.1','--hash-style=both',
+     '--gc-sections','-O2','-z','noexecstack','-o',launcher,lib/'crt1.o',lib/'crti.o',lib/'crtbegin.o',obj,
+     '-L'+str(lib),'-l:libgcc.a','-L'+str(INPUTS/'https-arm/lib'),'-l:libz.so.1','-l:libc.so',lib/'crtend.o',lib/'crtn.o')
+ run('llvm-strip','--strip-unneeded',launcher)
+ plan={'factorySha256':hashlib.sha256(base.read_bytes()).hexdigest(),'targetSha256':meta['binarySha256'],
+       'launcherSha256':hashlib.sha256(launcher.read_bytes()).hexdigest(),'bytes':launcher.stat().st_size,
+       'savingBytes':target.stat().st_size-launcher.stat().st_size}
+ (OUT/'compact.json').write_text(json.dumps(plan,indent=2),encoding='utf-8')
+ print(json.dumps(plan))
 
 if args.ve_bench:
  bench=OUT/'ve_bench'

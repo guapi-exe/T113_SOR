@@ -62,10 +62,15 @@ static void mode_menu_tests(Desk *d){
     for(const cJSON *it=cJSON_GetArrayItem(nodes,start);it;it=it->next){
         const char *text=dj_str(it,"text","");
         CHECK(strcmp(text,"掌机游戏")&&strcmp(text,"控制中心")&&strcmp(text,"通知中心"),"mode sheet contains only display modes and terminal");
-        if(*text&&strcmp(dj_str(it,"id",""),"home-mode-hint")&&strcmp(dj_str(it,"id",""),"home-panel-title"))seen++;
+        const char *id=dj_str(it,"id","");
+        if(*text&&strcmp(id,"home-mode-hint")&&strcmp(id,"home-panel-title")&&strcmp(id,"home-mode-lan"))seen++;
     }
     CHECK(seen==n&&named(d,"home-mode-wired")&&named(d,"home-mode-wireless")&&!!named(d,"home-mode-cast")==tv,
           "USB, Wi-Fi and optional DLNA share one compact sheet");
+    const cJSON *radio=named(d,"home-mode-wireless"),*lan=named(d,"home-mode-lan");
+    CHECK(radio&&lan&&*dj_str(lan,"text","")&&fabs(node_mid_y(radio)-node_mid_y(lan))<3&&
+          dj_num(radio,"x",0)+dj_num(radio,"width",0)<=dj_num(lan,"x",0),
+          "desktop reachability sits beside Wi-Fi without overlapping the mode selector");
     double first=node_mid_y(named(d,"home-mode-cards")),last=node_mid_y(named(d,"home-mode-terminal"));
     CHECK(first>0&&last>first&&!strcmp(dj_str(focus,"motion",""),"selection")&&fabs(first-node_mid_y(focus))<1,
           "animated mode highlight is centered on the first label");
@@ -287,7 +292,12 @@ int main(int argc,char **argv){
     }
     touch_pacing_tests();
     d.home.enabled=1;d.width=1024;d.height=768;
-    defaults=desk_default_settings();CHECK(desk_save_settings(&d,defaults,error),"fresh settings");
+    defaults=desk_default_settings();
+#ifdef DESK_TEST_MIXER
+    /* Absent volume fields preserve the previous run's final slider value. */
+    dj_set(defaults,"speakerVolume",cJSON_CreateNumber(48));
+#endif
+    CHECK(desk_save_settings(&d,defaults,error),"fresh settings");
     cJSON_Delete(defaults);
     CHECK(!desk_find(&d,"audio"),"retired waveform card is absent");
     usage_tests(&d);usage_window_tests(&d);
@@ -378,6 +388,8 @@ int main(int argc,char **argv){
     CHECK(named(&d,"home-ai-usage-series")!=NULL,"home uses the full trend card");
     CHECK(tap_home_period(&d,"period-7")&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==7,"home period selector chooses 7 days");
     CHECK(tap_home_period(&d,"period-30")&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==30,"home period selector chooses 30 days");
+    CHECK(tap_home_period(&d,"period-1")&&!d.focused&&dj_num(desk_find(&d,"ai-usage")->state,"periodDays",0)==1,"today remains tappable after 7/30 days");
+    CHECK(tap_home_period(&d,"period-30")&&!d.focused,"period control remains stable after returning to today");
     CHECK(touch(&d,"down",730,300)&&touch(&d,"move",810,300)&&touch(&d,"up",880,300)&&named(&d,"home-clock-time"),"horizontal swipe returns to clock");
     {
         cJSON *ids=desk_card_order(&d);int count=cJSON_GetArraySize(ids);
@@ -512,7 +524,15 @@ int main(int argc,char **argv){
     CHECK(touch(&d,"down",x+w+5,y)&&touch(&d,"move",x+w*.58,y)&&touch(&d,"up",x+w*.58,y)&&dj_num(d.settings,"brightness",0)==60,"dragging the thumb inward from the outer half at maximum brightness commits the new value");
     desk_display_poll(&d);CHECK(d.display.effective==60,"release must not replay a fade from the previous brightness");
     if(argc==5)CHECK(desk_renderer_ppm(&d,argv[4],error),"actual slider frame export");
+    double bright_title_gap=y-node_mid_y(named(&d,"home-panel-title"));
     CHECK(tap(&d,646,695)&&d.home.panel==4&&named(&d,"home-volume-slider")&&named(&d,"home-sound-microphone"),"sound panel uses a volume slider and a separate microphone control");
+    CHECK(fabs(node_mid_y(named(&d,"home-volume-slider"))-y)<1&&
+          node_mid_y(named(&d,"home-sound-microphone"))<y-29&&
+          fabs(node_mid_y(named(&d,"home-volume-slider"))-node_mid_y(named(&d,"home-panel-title"))-bright_title_gap)<1&&
+          fabs(node_mid_y(named(&d,"home-volume-value"))-node_mid_y(named(&d,"home-panel-title")))<=1&&
+          dj_num(named(&d,"home-volume-slider"),"width",0)==w,"sound and brightness have one shared title, value and track geometry");
+    int mic_before_click=d.audio_enabled;
+    CHECK(key(&d,"click",0)&&!d.home.panel&&d.audio_enabled==mic_before_click&&key(&d,"click",0)&&d.home.panel==4,"speaker wheel click closes the sheet without changing microphone capture");
 #ifdef DESK_TEST_MIXER
     CHECK(d.home.volume==48,"test build must exercise the sound slider");
 #endif
@@ -521,7 +541,13 @@ int main(int argc,char **argv){
         cJSON *volume=named(&d,"home-volume-slider");double sx=dj_num(volume,"x",0),sy=dj_num(volume,"y",0)+3,sw=dj_num(volume,"width",0);
         int original_mic=d.audio_enabled;
 #ifdef DESK_TEST_MIXER
-        CHECK(touch(&d,"down",sx,sy)&&touch(&d,"cancel",sx,sy)&&d.home.volume==original_volume,"cancel restores the sound level");
+        CHECK(touch(&d,"down",sx-7,sy-29)&&d.home.volume==0&&
+              touch(&d,"move",sx+sw+55,sy+65)&&d.home.volume==100&&
+              !strcmp(dj_str(named(&d,"home-volume-value"),"text",""),"100%")&&
+              touch(&d,"move",sx+sw*.44,sy-50)&&d.home.volume==44&&
+              desk_speaker_level(-1,&actual,error)&&actual==44&&d.audio_enabled==original_mic,
+              "speaker drag captures a near press, clamps overshoot and follows a reverse move over the microphone row");
+        CHECK(touch(&d,"down",sx,sy)&&touch(&d,"cancel",sx,sy)&&d.home.volume==original_volume,"a missed up never changes the next drag's cancellation baseline");
         CHECK(desk_speaker_level(-1,&actual,error)&&actual==original_volume,"cancel also restores the mixer");
         CHECK(touch(&d,"down",sx,sy),"start drag during desktop edit");
         cJSON *sync=dj_clone(d.settings);dj_set(sync,"speakerVolume",cJSON_CreateNumber(67));
@@ -529,9 +555,28 @@ int main(int argc,char **argv){
         CHECK(!d.home.pressed&&touch(&d,"up",sx+sw,sy)&&d.home.volume==67&&dj_num(d.settings,"speakerVolume",0)==67,"stale pointer up must not override new volume");
 #endif
         CHECK(touch(&d,"down",sx,sy)&&d.home.volume==0&&touch(&d,"move",sx+sw,sy)&&d.home.volume==100,"touch dragging reaches both ends of the speaker volume slider");
-        CHECK(touch(&d,"move",sx+sw*.6,sy+50)&&d.home.volume==60&&d.audio_enabled==original_mic,"volume stays captured when crossing the microphone row");
-        CHECK(touch(&d,"up",sx+sw*.33,sy+48)&&d.home.volume==33,"release uses the final contact position even without another move");
+        CHECK(touch(&d,"move",sx+sw*.6,sy-50)&&d.home.volume==60&&d.audio_enabled==original_mic,"volume stays captured when crossing the microphone row");
+        CHECK(touch(&d,"up",sx+sw*.33,sy-48)&&d.home.volume==33&&dj_num(d.settings,"speakerVolume",-1)==33&&
+              d.audio_enabled==original_mic,"release over the microphone commits only the final speaker value, even without another move");
         CHECK(key(&d,"rotate",-1)&&d.home.volume==28&&d.audio_enabled==original_mic,"one encoder detent lowers playback by five points independently of the microphone");
+        CHECK(touch(&d,"down",sx+sw*.81,sy)&&key(&d,"rotate",1)&&touch(&d,"up",sx,sy)&&
+              d.home.volume==33&&dj_num(d.settings,"speakerVolume",-1)==33&&d.audio_enabled==original_mic,
+              "wheel takeover restores the starting speaker level and ignores the stale release");
+#ifdef DESK_TEST_MIXER
+        CHECK(tap(&d,180,100)&&desk_home_control(&d,error),"enter upper volume control");
+        cJSON *track=named(&d,"center-volume-slider");
+        double left=dj_num(track,"x",0),width=dj_num(track,"width",0),cy=node_mid_y(track);
+        CHECK(track&&width>0&&desk_speaker_level(56,&actual,error),"simulate a temporary player DAC override");
+        CHECK(touch(&d,"down",left+width*.56,cy-38)&&!strcmp(dj_str(named(&d,"center-volume-value"),"text",""),"56%")&&
+              dj_num(d.settings,"speakerVolume",-1)==33&&touch(&d,"up",left+width*.56,cy+62)&&
+              dj_num(d.settings,"speakerVolume",-1)==56,"touching the DAC level still updates and commits the displayed master volume");
+        CHECK(touch(&d,"down",left+width+17,cy)&&touch(&d,"move",left-22,cy+65)&&d.home.volume==0&&
+              touch(&d,"move",left+width*.35,cy-69)&&d.home.volume==35&&touch(&d,"cancel",0,0)&&
+              desk_speaker_level(-1,&actual,error)&&actual==56&&d.home.volume==56,"upper slider clamps, reverses and cancels across tile boundaries");
+        CHECK(key(&d,"back",0)&&desk_speaker_level(24,&actual,error)&&tap(&d,646,695)&&
+              d.home.volume==56&&tap(&d,sx+sw*.24,sy)&&dj_num(d.settings,"speakerVolume",-1)==24,
+              "home popup shares the displayed master value even when physical DAC differs");
+#endif
         CHECK(desk_speaker_level(original_volume,&actual,error),"restore speaker volume after slider test");
         if(actual>=0)d.home.volume=actual;
     }
@@ -555,6 +600,18 @@ int main(int argc,char **argv){
     CHECK(tap(&d,120,565)&&tap(&d,411,555)&&!strcmp(dj_str(dj_get(d.settings,"secondaryDisplay"),"profile",""),"original"),"USB original profile");
     CHECK(tap(&d,261,565)&&!strcmp(dj_str(dj_get(d.settings,"secondaryDisplay"),"mode",""),"wireless"),"select wireless without leaving card mode");
     CHECK(!strcmp(dj_str(d.settings,"mode",""),"cards"),"selection alone never acquires the video display");
+    {
+        cJSON *sys=dj_get(d.data,"system"),*prev=dj_clone(dj_get(sys,"ipAddress"));
+        dj_set(sys,"ipAddress",cJSON_CreateString("192.168.1.137"));
+        desk_lan_observe(&d.lan,"Studio","192.168.1.137");
+        desk_lan_contact(&d.lan,"192.168.1.137",desk_millis());
+        CHECK(desk_render(&d,error)&&!strcmp(dj_str(named(&d,"home-stream-status"),"text",""),"电脑已连接"),"recent desktop is reachable");
+        dj_set(sys,"ipAddress",cJSON_CreateString("10.54.48.157"));
+        desk_lan_observe(&d.lan,"Phone","10.54.48.157");
+        CHECK(desk_render(&d,error)&&strstr(dj_str(named(&d,"home-stream-status"),"text",""),"同网")&&
+            !strcmp(dj_str(named(&d,"home-stream-hint"),"text",""),"Phone"),"changed SSID no longer shows connected PC");
+        memset(&d.lan,0,sizeof d.lan);dj_set(sys,"ipAddress",prev?prev:cJSON_CreateNull());
+    }
     CHECK(!strcmp(dj_str(dj_get(d.settings,"secondaryDisplay"),"profile",""),"original"),"wireless keeps original");
     CHECK(tap(&d,480,556)&&!strcmp(dj_str(dj_get(d.settings,"secondaryDisplay"),"profile",""),"quality"),"wireless clear is a separate target");
     CHECK(key(&d,"rotate",-1)&&key(&d,"click",0)&&!strcmp(dj_str(dj_get(d.settings,"secondaryDisplay"),"profile",""),"original"),"wireless wheel reaches original");

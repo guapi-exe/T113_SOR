@@ -15,11 +15,13 @@
 
 /* This fallback is restricted to the prototype whose TWI2 pins are also used
  * by the display bridge. Native evdev devices take precedence in touch.c. */
+#define DSC_PANEL_BIT_US 2
 #include "panel_bus.h"
+#include "gt928_config.h"
 enum { GOODIX_INT = 34 };
 
 struct DeskGoodix {
-    int chip, interrupt, events[2], stop[2], edge_mode, asserted;
+    int chip, interrupt, events[2], stop[2], edge_mode, asserted, config_checked;
     pthread_t thread;
     pthread_mutex_t samples;
     DeskAccel accel;
@@ -72,6 +74,49 @@ int desk_goodix_accel(DeskGoodix *r,DeskAccel *a){
     pthread_mutex_lock(&r->samples);*a=r->accel;pthread_mutex_unlock(&r->samples);return a->at!=0;
 }
 
+static int send_config(GoodixBus *bus,unsigned address,const uint8_t *data)
+{
+    int ok=bus_start(bus)&&send_byte(bus,address<<1)&&send_byte(bus,0x80)&&send_byte(bus,0x47);
+    for(unsigned i=0;ok&&i<GT928_SIZE-1;++i)ok=send_byte(bus,data[i]);
+    /* Config_Fresh must be last. Do not commit an incomplete transfer. */
+    if(ok)ok=send_byte(bus,1);
+    return bus_stop(bus)&&ok;
+}
+
+static int confirm_config(GoodixBus *bus,unsigned address,const uint8_t *expected)
+{
+    uint8_t current[GT928_SIZE];
+    for(unsigned i=0;i<3;++i){
+        usleep(50000);
+        if(read_register(bus,address,0x8047,current,sizeof current)&&!current[185]&&
+           !memcmp(current,expected,GT928_SIZE-1))return 1;
+    }
+    return 0;
+}
+
+static int configure_contacts(DeskGoodix *reader,GoodixBus *bus,unsigned address,
+                              const uint8_t *id,uint8_t *header)
+{
+    const char *setting=getenv("DSC_GT928_CONTACTS");
+    unsigned target=!setting||!strcmp(setting,"10")?10:!strcmp(setting,"5")?5:0;
+    if(reader->config_checked||!gt928_candidate(id,header,target))return 1;
+    reader->config_checked=1;
+    uint8_t original[GT928_SIZE],verify[GT928_SIZE],next[GT928_SIZE];
+    if(!read_register(bus,address,0x8047,original,sizeof original)||memcmp(header,original,16)||
+       !read_register(bus,address,0x8047,verify,sizeof verify)||
+       !gt928_prepare(id,original,verify,target,next))return 1;
+    if(send_config(bus,address,next)&&confirm_config(bus,address,next)){
+        memcpy(header,next,16);
+        fprintf(stderr,"Touch: verified GT928 %u-contact configuration\n",target);
+        return 1;
+    }
+    /* Keep the actual capacity if the IC declined the change. If the ACK
+     * was ambiguous, restore the original image before accepting events. */
+    if(confirm_config(bus,address,original))return 1;
+    fprintf(stderr,"Touch: GT928 restoring previous sensor configuration\n");
+    return send_config(bus,address,original)&&confirm_config(bus,address,original);
+}
+
 static unsigned identify(DeskGoodix *reader, DeskGoodixFrame *frame)
 {
     const unsigned addresses[] = {0x14, 0x5d};
@@ -83,6 +128,7 @@ static unsigned identify(DeskGoodix *reader, DeskGoodixFrame *frame)
         if (!read_register(&bus, addresses[i], 0x8140, id, sizeof(id)) ||
             memcmp(id, "928\0", 4) ||
             !read_register(&bus, addresses[i], 0x8047, config, sizeof(config))) continue;
+        if(!configure_contacts(reader,&bus,addresses[i],id,config))break;
         int width = config[1] | (config[2] << 8);
         int height = config[3] | (config[4] << 8);
         int contacts = config[5] & 15;
@@ -101,21 +147,21 @@ static unsigned identify(DeskGoodix *reader, DeskGoodixFrame *frame)
     return found;
 }
 
-/* A complete frame is acknowledged only after all coordinates have been read.
- * A corrupt frame is discarded so it cannot leave a pressed UI control behind. */
+/* Keep the last published contacts intact across a short GPIO/I2C fault. */
+enum { GOODIX_UNACKED_UP = -2, GOODIX_FAILED = -1, GOODIX_IDLE = 0, GOODIX_REPORT = 1 };
 static int read_frame(DeskGoodix *reader, unsigned address, DeskGoodixFrame *frame, int burst)
 {
     GoodixBus bus;
     unsigned char report[1 + DESK_GOODIX_CONTACTS * 8];
-    int result = -1;
-    if (!bus_open(reader, &bus)) return -1;
+    int result = GOODIX_FAILED;
+    if (!bus_open(reader, &bus)) return GOODIX_FAILED;
     /* Status and the first contact are consecutive. Fetch both on an INT
      * or while dragging. Keep idle watchdog probes to a single byte. */
     /* Only ID, X and Y are consumed. Skip width and the reserved byte
      * on the final contact, but keep the eight-byte stride between IDs. */
     unsigned first = burst ? 6 : 1;
     if (!read_register(&bus, address, 0x814e, report, first)) goto done;
-    if (!(report[0] & 0x80)) { result = 0; goto done; }
+    if (!(report[0] & 0x80)) { result = GOODIX_IDLE; goto done; }
     int count = report[0] & 15;
     if (count > frame->capacity || count > DESK_GOODIX_CONTACTS) {
         clear_status(&bus, address);
@@ -123,10 +169,18 @@ static int read_frame(DeskGoodix *reader, unsigned address, DeskGoodixFrame *fra
     }
     unsigned total = desk_goodix_bytes(count);
     if (total > first && !read_register(&bus, address, 0x814e + first, report + first, total - first)) goto done;
-    if (!clear_status(&bus, address)) goto done;
-    if (!desk_goodix_decode(frame, report, total)) goto done;
-    frame->sampled = micros() / 1000;
-    result = 1;
+    DeskGoodixFrame next = *frame;
+    int valid = desk_goodix_decode(&next, report, total);
+    /* Even malformed reports must be cleared to let the next one through.
+     * A failed STOP may mean the controller already consumed our ACK. */
+    if (!clear_status(&bus, address)) {
+        if (valid && !next.count) result = GOODIX_UNACKED_UP;
+        goto done;
+    }
+    if (!valid) goto done;
+    next.sampled = micros() / 1000;
+    *frame = next;
+    result = GOODIX_REPORT;
 done:
     bus_close(&bus);
     return result;
@@ -183,6 +237,51 @@ static int publish(DeskGoodix *reader, DeskGoodixFrame *frame)
     return 0;
 }
 
+/* Run only on the reader thread. Never turn one NACK into a one-second
+ * disconnect, or interpret a missing ready bit as a finger lift. */
+static int read_with_retry(DeskGoodix *reader, unsigned address, DeskGoodixFrame *frame, int burst)
+{
+    uint64_t deadline = micros() + 45000, release_at = 0;
+    unsigned failures = 0;
+    for (;;) {
+        int result = read_frame(reader, address, frame, burst);
+        if (result == GOODIX_REPORT) {
+            /* A new press can reuse the previous ID before we see idle. */
+            if (release_at && frame->count) {
+                DeskGoodixFrame up = *frame;
+                up.count = 0;
+                up.sampled = release_at;
+                if (!publish(reader, &up)) frame->resync = 1;
+            }
+            return result;
+        }
+        uint64_t now = micros();
+        if (result == GOODIX_IDLE) {
+            if (!failures || !frame->count) return GOODIX_IDLE;
+            if (release_at) {
+                /* Confirm the decoded zero-contact report, not a guessed UP. */
+                frame->count = 0;
+                frame->sampled = release_at;
+                return GOODIX_REPORT;
+            }
+            if (now >= deadline) {
+                /* The bus is alive, but contact continuity was lost. Cancel
+                 * the gesture without inventing an UP or resetting the bus. */
+                frame->count = 0;
+                frame->resync = 1;
+                return GOODIX_IDLE;
+            }
+        } else {
+            if (++failures > 3 || now >= deadline) return GOODIX_FAILED;
+            if (result == GOODIX_UNACKED_UP && frame->count && !release_at)
+                release_at = now / 1000;
+        }
+        unsigned delay = result == GOODIX_IDLE ? 3000 : 3000 * failures;
+        if (deadline - now < delay) delay = (unsigned)(deadline - now);
+        usleep(delay);
+    }
+}
+
 static void *watch_goodix(void *argument)
 {
     DeskGoodix *reader = argument;
@@ -233,7 +332,7 @@ static void *watch_goodix(void *argument)
             frame.edge_mode = reader->edge_mode;
             frame.signaled = !!ready_until;
             uint64_t start = micros();
-            int result = read_frame(reader, address, &frame, ready_until || frame.count);
+            int result = read_with_retry(reader, address, &frame, ready_until || frame.count);
             frame.read_us = (unsigned)(micros() - start);
             if (result) ready_until = 0;
             if (result < 0) {
@@ -247,9 +346,10 @@ static void *watch_goodix(void *argument)
                  * retry a miss soon, rather than skipping another report. */
                 unsigned gap = reader->interrupt < 0 ? 12 : 24;
                 if (frame.count) {
+                    /* Catch lost/merged edges before a second report cycle.
+                     * A valid IRQ still wakes the reader immediately. */
                     gap = frame.refresh < 9 ? frame.refresh : 9;
-                    if (!result) gap = 3;
-                    else if (reader->edge_mode && frame.signaled) gap = frame.refresh + 2;
+                    if (!result) gap = 2;
                 }
                 next_read = now + gap;
             }

@@ -52,7 +52,7 @@ static const HomeMode home_modes[]={
     {"home-mode-cards",   "卡片桌面",           "cards",   NULL},
     {"home-mode-wired",   "USB 有线副屏",       "wired",   NULL},
     {"home-mode-wireless","Wi-Fi 无线副屏",     "wireless",NULL},
-    {"home-mode-cast",    "无线投屏   ·   DLNA",NULL,      desk_tv_open},
+    {"home-mode-cast",    "无线投屏",NULL,      desk_tv_open},
     {"home-mode-terminal","系统终端",           NULL,      desk_screen_terminal_open}
 };
 enum { HOME_MODE_COUNT=sizeof(home_modes)/sizeof(home_modes[0]) };
@@ -72,7 +72,7 @@ static int rows(int panel){
 static Box popup(int panel){
     if(panel==STREAM)return (Box){35,492,954,140};
     Box anchor=cell(dock_index(panel));
-    int h=panel==BRIGHTNESS?112:panel==SOUND?160:56+rows(panel)*52+(panel==MODE?34:0);
+    int h=(panel==BRIGHTNESS||panel==SOUND)?112:56+rows(panel)*52+(panel==MODE?34:0);
     Box b={clamp(anchor.x+anchor.w/2-202,32,HOME_W-436),640-h,404,h};return b;
 }
 /* Shared rectangles for painting, touch and encoder selection. */
@@ -84,14 +84,14 @@ static Box stream_target(int row){
     return (Box){945,493,44,40};
 }
 static Box row_box(Box b,int row){Box r={b.x+12,b.y+52+52*row,b.w-24,50};return r;}
-static Box slider(Box b){Box r={b.x+30,b.y+56,b.w-60,48};return r;}
-static Box sound_slider(Box b){Box r={b.x+30,b.y+64,b.w-60,44};return r;}
-static Box sound_mic(Box b){Box r={b.x+12,b.y+108,b.w-24,44};return r;}
+/* Both sheets have the same screen-space track. The microphone is a
+ * separate header button, never underneath the moving thumb. */
+static Box slider(Box b){return (Box){b.x+30,b.y+77,b.w-60,7};}
+static Box sound_mic(Box b){return (Box){b.x+(b.w-144)/2,b.y+9,144,42};}
 static Box slider_hit_area(int panel){
-    Box b=popup(panel);
-    int top=panel==SOUND?42:44;
-    int bottom=panel==SOUND?sound_mic(b).y:b.y+b.h;
-    return (Box){b.x+8,b.y+top,b.w-16,bottom-b.y-top};
+    Box b=popup(panel),s=slider(b);
+    int top=b.y+51,bottom=b.y+b.h;
+    return (Box){s.x-22,top,s.w+44,bottom-top};
 }
 static cJSON *node(Canvas *c,const char *type,const char *id,Box b,const char *color){
     cJSON *n=cJSON_CreateObject();char local[32];
@@ -134,13 +134,14 @@ static int power_limited(const DeskBatteryView *b){
     return b->state!=DESK_BATTERY_NONE&&b->brightness_cap>0&&b->brightness_cap<100;
 }
 static int power_percent(const DeskBatteryView *b,char out[16]){
-    int known=b->percent>=0&&b->percent<=100&&b->state!=DESK_BATTERY_UNKNOWN&&b->state!=DESK_BATTERY_NONE;
+    int known=b->cell_state!=DESK_CELL_ABSENT&&b->percent>=0&&b->percent<=100&&b->state!=DESK_BATTERY_UNKNOWN&&b->state!=DESK_BATTERY_NONE;
     if(known)snprintf(out,16,"%d%%",b->percent);else strcpy(out,"--");
     return known;
 }
 static void power_icon(Canvas *c,const DeskBatteryView *b,int known,Box box,const char *color){
     int charging=b->state==DESK_BATTERY_CHARGING,fault=b->state==DESK_BATTERY_FAULT;
     cJSON *glyph=node(c,"icon","home-battery-icon",box,color);
+    if(b->cell_state==DESK_CELL_ABSENT){cJSON_AddStringToObject(glyph,"icon","plug");return;}
     cJSON_AddStringToObject(glyph,"icon",fault?"battery-warning":charging?"battery-charging":"battery");
     /* Inset the level within the 24-unit SVG body. Leave the bolt and fault mark clear. */
     if(known&&!charging&&!fault&&b->percent>0){
@@ -152,6 +153,7 @@ static void power_icon(Canvas *c,const DeskBatteryView *b,int known,Box box,cons
 }
 static void power_header(Canvas *c,const DeskBatteryView *b,int dark){
     char text[16];int known=power_percent(b,text);
+    if(b->cell_state==DESK_CELL_ABSENT)strcpy(text,"外接");
     int charging=b->state==DESK_BATTERY_CHARGING,fault=b->state==DESK_BATTERY_FAULT;
     const char *color=fault?(dark?"#F0A4A0":"#A23C37"):
         charging||b->state==DESK_BATTERY_FULL?(dark?"#90C6A9":"#29734D"):
@@ -303,7 +305,37 @@ static void preview(Desk *d,Canvas *c,DeskCard *card,Box b,int front){
         cJSON_Delete(part);
     }
 }
-static int brightness(Desk *d){return d->home.brightness>0?d->home.brightness:(int)dj_num(d->settings,"brightness",35);}
+static int brightness_cap_for(DeskBatteryView b){
+    int cap=b.brightness_cap;
+    if(cap<5||cap>100)cap=desk_battery_cap();
+    return cap>=5&&cap<=100?cap:100;
+}
+static int brightness_cap(void){return brightness_cap_for(desk_battery_view());}
+static int brightness_at(Desk *d,int cap){
+    int value=d->home.brightness>0?d->home.brightness:(int)dj_num(d->settings,"brightness",35);
+    return clamp(value,5,cap);
+}
+static int brightness(Desk *d){return brightness_at(d,brightness_cap());}
+static int slider_power_changed(DeskHome *h,DeskBatteryView b){
+    return h->slider_cap!=brightness_cap_for(b)||h->slider_source!=(int)b.source;
+}
+static void restore_brightness(Desk *d){
+    DeskHome *h=&d->home;
+    h->brightness=(int)dj_num(d->settings,"brightness",35);
+    desk_display_poll(d);h->brightness=0;
+}
+/* The physical scale always spans 5..100. Leave room around the knob at
+ * the limit so this stationary overlay never clips it during partial redraws. */
+static void slider_cap_tail(Canvas *c,Box s,int cap,const char *id,const char *color){
+    if(cap>=100)return;
+    int start=(int)lround(s.w*(cap-5)/95.)+14;
+    if(start>=s.w)return;
+    s.x+=start;s.w-=start;
+    /* Narrow the inactive end to a fine line in the existing track color. */
+    int trim=(s.h-2)/2;
+    node(c,"rect",id,(Box){s.x,s.y,s.w,trim},color);
+    rect(c,(Box){s.x,s.y+s.h-trim,s.w,trim},0,color);
+}
 static void draw_glance(Desk *d,Canvas *c){
     char title[192]="",value[192]="",tag[64]="";
     const char *kind="",*symbol="clock";
@@ -369,8 +401,7 @@ static int panel_sleep_off(const Desk *d){
            !strcmp(dj_str(dj_get(d->settings,"idlePolicy"),"action","clock"),"off");
 }
 static void panel_text(Desk *d,int panel,int row,char out[96]){
-    if(panel==SOUND)snprintf(out,96,"麦克风     %s",d->audio_enabled?"开":"关");
-    else if(panel==SAVER){
+    if(panel==SAVER){
         if(row==0){
             const cJSON *policy=dj_get(d->settings,"idlePolicy");
             const char *mode=!dj_bool(dj_get(d->settings,"idleClock"),"enabled",0)?"关":dj_bool(policy,"scheduled",0)?"按时段":"全天";
@@ -380,7 +411,7 @@ static void panel_text(Desk *d,int panel,int row,char out[96]){
     }else out[0]=0;
 }
 static void ui_label(Canvas *c,const char *id,Box b,const char *s,int size,const char *color,const char *align);
-static void draw_panel(Desk *d,Canvas *c){
+static void draw_panel(Desk *d,Canvas *c,DeskBatteryView battery){
     int panel=d->home.panel,i;Box box=popup(panel);char value[96];
     surface(c,box,15,c->palette->paper,c->palette->edge);
     if(panel==STREAM){
@@ -401,40 +432,49 @@ static void draw_panel(Desk *d,Canvas *c){
             label(c,id,(Box){b.x,b.y+3,b.w,b.h-3},titles[i],i<6||i==9?18:16,c->palette->ink,"center");
         }
         label(c,NULL,(Box){384,584,84,30},"帧率上限",15,c->palette->muted,"left");
-        label(c,"home-stream-hint",(Box){61,592,275,30},wired?"USB 数据连接 · DSC 自动发送":d->direct.phase==DIRECT_READY?"P2P 直连 · " DIRECT_HOST:"同一局域网 · DSC 自动发送",15,c->palette->muted,"left");
-        const char *status=wired?(dj_bool(sys,"usbConnected",0)?"USB 数据已连接":"等待 USB 数据连接"):(*wifi_address(d)?"Wi-Fi 已连接":"等待 Wi-Fi 连接");
-        label(c,"home-stream-status",(Box){718,537,244,32},status,16,c->palette->muted,"left");
+        int direct=d->direct.phase==DIRECT_READY;
+        const char *ip=wifi_address(d);
+        int online=!direct&&desk_lan_recent(&d->lan,ip,desk_millis());
+        const char *network=!strcmp(ip,d->lan.address)?d->lan.station:"";
+        const char *hint=wired?"USB 数据连接 · DSC 自动发送":direct?"P2P 直连 · " DIRECT_HOST:
+            *network?network:*ip?ip:"请先连接 Wi-Fi";
+        const char *status=wired?(dj_bool(sys,"usbConnected",0)?"USB 数据已连接":"等待 USB 数据连接"):
+            direct?(d->direct.desktop_verified?"电脑已连接":"等待电脑直连"):!*ip?"未连接网络":
+            online?"电脑已连接":"请确认电脑与屏幕同网";
+        ui_label(c,"home-stream-hint",(Box){61,592,267,30},hint,15,c->palette->muted,"left");
+        ui_label(c,"home-stream-status",(Box){718,537,244,32},status,16,c->palette->muted,"left");
         if(d->home.option==10)rect(c,stream_target(10),8,c->palette->selected);
         svg_icon(c,"x",(Box){957,504,17,17},c->palette->ink);
         return;
     }
-    label(c,"home-panel-title",(Box){box.x+20,box.y+10,box.w-40,42},controls[panel-1],21,c->palette->ink,"left");
-    if(panel==BRIGHTNESS){
-        Box s=slider(box);cJSON *n;
-        DeskBatteryView b=desk_battery_view();
-        if(power_limited(&b)){
-            snprintf(value,sizeof value,"%s上限 %d%%",b.source==DESK_POWER_DATA?"DATA · ":"当前",b.brightness_cap);
-            label(c,"home-brightness-limit",(Box){box.x+77,box.y+14,228,32},value,16,c->palette->muted,"center");
+    int level_panel=panel==BRIGHTNESS||panel==SOUND;
+    ui_label(c,"home-panel-title",(Box){box.x+20,box.y+10,level_panel?74:box.w-40,42},controls[panel-1],21,c->palette->ink,"left");
+    if(level_panel){
+        int sound=panel==SOUND,cap=sound?100:brightness_cap_for(battery),low=sound?0:5;
+        int level=sound?d->home.volume:brightness_at(d,cap);
+        if(!sound&&d->home.gesture!=DRAG_BRIGHTNESS){
+            d->home.slider_cap=cap;d->home.slider_source=(int)battery.source;
         }
-        snprintf(value,sizeof(value),"%d%%",brightness(d));
-        int inset=power_limited(&b)?307:110;
-        label(c,"home-brightness-value",(Box){box.x+inset,box.y+10,box.w-inset-25,40},value,20,c->palette->ink,"right");
-        s.y+=21;s.h=7;n=node(c,"progress","home-brightness-slider",s,c->palette->ink);
-        cJSON_AddNumberToObject(n,"value",(brightness(d)-5)/95.);cJSON_AddStringToObject(n,"background",c->palette->track);
+        Box s=slider(box);
+        if(cap<100){
+            DeskPowerSource src=battery.source;
+            const char *name=src==DESK_POWER_DATA?"DATA · ":src==DESK_POWER_BATTERY?"电池 · ":"当前";
+            snprintf(value,sizeof value,"%s上限 %d%%",name,cap);
+            ui_label(c,"home-brightness-limit",(Box){box.x+94,box.y+10,216,42},value,16,c->palette->muted,"center");
+        }
+        if(level<0)strcpy(value,"不可用");else snprintf(value,sizeof value,"%d%%",level);
+        ui_label(c,sound?"home-volume-value":"home-brightness-value",(Box){box.x+box.w-94,box.y+10,74,42},value,20,c->palette->ink,"right");
+        cJSON *n=node(c,"progress",sound?"home-volume-slider":"home-brightness-slider",s,level<0?c->palette->muted:c->palette->ink);
+        cJSON_AddNumberToObject(n,"value",level<0?0:(level-low)/(100.-low));
+        cJSON_AddStringToObject(n,"background",c->palette->track);
         cJSON_AddNumberToObject(n,"radius",4*c->scale);cJSON_AddNumberToObject(n,"knobRadius",SLIDER_KNOB_RADIUS*c->scale);
-    }else if(panel==SOUND){
-        Box s=sound_slider(box),mic=sound_mic(box);cJSON *n;
-        int level=d->home.volume;
-        snprintf(value,sizeof(value),"%s",level<0?"不可用":"");
-        if(level>=0)snprintf(value,sizeof(value),"%d%%",level);
-        label(c,"home-volume-label",(Box){box.x+20,box.y+42,180,30},"播放音量",17,c->palette->muted,"left");
-        label(c,"home-volume-value",(Box){box.x+210,box.y+42,box.w-230,30},value,18,c->palette->ink,"right");
-        s.y+=20;s.h=7;n=node(c,"progress","home-volume-slider",s,level<0?c->palette->muted:c->palette->ink);
-        cJSON_AddNumberToObject(n,"value",level<0?0:level/100.);cJSON_AddStringToObject(n,"background",c->palette->track);
-        cJSON_AddNumberToObject(n,"radius",4*c->scale);cJSON_AddNumberToObject(n,"knobRadius",SLIDER_KNOB_RADIUS*c->scale);
-        segment(c,mic.x,mic.y-5,mic.x+mic.w,mic.y-5,1,c->palette->edge);
-        rect(c,mic,7,d->home.option==0?c->palette->selected:c->palette->paper);
-        panel_text(d,panel,0,value);mic.x+=12;mic.w-=24;mic.y+=7;label(c,"home-sound-microphone",mic,value,18,c->palette->ink,"left");
+        if(!sound)slider_cap_tail(c,s,cap,"home-brightness-disabled",c->palette->paper);
+        else{
+            Box mic=sound_mic(box);
+            rect(c,mic,15,c->palette->selected);
+            ui_label(c,"home-sound-microphone",(Box){mic.x+9,mic.y,64,mic.h},"麦克风",16,c->palette->ink,"center");
+            ui_label(c,"home-sound-mic-state",(Box){mic.x+72,mic.y,63,mic.h},d->audio_enabled?"已开启":"已关闭",16,c->palette->muted,"center");
+        }
     }else if(panel==MODE){
         const HomeMode *items[HOME_MODE_COUNT];int n=mode_items(items);
         cJSON *focus=node(c,"rect","home-mode-focus",row_box(box,clamp(d->home.option,0,n-1)),c->palette->selected);
@@ -442,6 +482,13 @@ static void draw_panel(Desk *d,Canvas *c){
         cJSON_AddStringToObject(focus,"motion","selection");
         for(i=0;i<n;i++){
             Box r=row_box(box,i);r.x+=12;r.w-=24;
+            if(!strcmp(items[i]->id,"home-mode-wireless")){
+                const char *ip=wifi_address(d);
+                const char *note=d->direct.phase==DIRECT_READY?"P2P 直连":!*ip?"未连接网络":
+                    desk_lan_recent(&d->lan,ip,desk_millis())?"电脑已连接":"等待电脑";
+                ui_label(c,"home-mode-lan",(Box){r.x+r.w-155,r.y,155,r.h},note,16,c->palette->muted,"right");
+                r.w-=159;
+            }
             ui_label(c,items[i]->id,r,items[i]->title,18,c->palette->ink,"left");
         }
         label(c,"home-mode-hint",(Box){box.x+22,box.y+box.h-33,box.w-44,28},"返回桌面：长按左上角，或连续长按滚轮两次",14,c->palette->muted,"left");
@@ -474,19 +521,36 @@ cJSON *desk_tv_scene(Desk *d){
     int failed=(int)dj_num(status,"error",0),paused=dj_bool(status,"paused",0);
     const char *address=dj_str(status,"address",""),*matrix=desk_tv_code(d);
     const char *accent=p==&home_dark?"#85D7B7":"#096C51";
+    const char *wstate=dj_str(status,"miracastState","off"),*whint=dj_str(status,"miracastHint","");
+    int wireless=dj_bool(status,"miracast",0),discover=!strcmp(wstate,"listening");
+    int waiting=wireless&&!discover;
     int busy=playing||pending;
     int header=portrait?111:90;
-    surface(&c,(Box){32,22,114,50},13,p->paper,p->edge);
-    svg_icon(&c,"chevron-left",(Box){45,35,24,24},p->ink);
-    label(&c,"tv-back",(Box){74,33,65,36},"返回",20,p->ink,"left");
-    label(&c,"tv-heading",(Box){170,28,400,46},d->direct.phase==DIRECT_READY?"无线投屏 · P2P 直连":"无线投屏",27,p->ink,"left");
+    label(&c,"tv-heading",(Box){43,28,520,46},d->direct.phase==DIRECT_READY?"无线投屏 · P2P 直连":"无线投屏",27,p->ink,"left");
     svg_icon(&c,"wifi",(Box){771,35,24,24},ready?accent:p->muted);
     label(&c,"tv-network",(Box){797,33,188,34},ready?address:"未连接 Wi-Fi",19,p->muted,"right");
     segment(&c,32,header,992,header,1,p->edge);
+    if(!strcmp(wstate,"confirm")){
+        int top=portrait?728:446,focus=dj_bool(status,"allowFocus",0);char text[96];
+        snprintf(text,sizeof text,"设备 %s 请求投屏",dj_str(status,"miracastPeer",""));
+        svg_icon(&c,"monitor",(Box){472,top-264,80,80},accent);
+        label(&c,"mirror-ask",(Box){60,top-140,904,70},text,40,p->ink,"center");
+        label(&c,"mirror-note",(Box){50,top-76,924,52},"仅允许本次连接，15 秒内未确认将自动取消",24,p->muted,"center");
+        for(int i=0;i<2;i++){
+            int x=222+304*i;
+            cJSON *button=node(&c,"rect",i?"mirror-yes-box":"mirror-no-box",(Box){x,top,276,80},i==focus?p->ink:p->selected);
+            cJSON_AddNumberToObject(button,"radius",22*c.scale);
+            label(&c,i?"mirror-yes":"mirror-no",(Box){x,top+21,276,54},i?"允许":"取消",28,i==focus?p->page:p->ink,"center");
+        }
+        label(&c,"mirror-wheel",(Box){40,top+119,944,50},"轻触按钮，或转动滚轮选择后按下确认",22,p->muted,"center");
+        cJSON_AddNumberToObject(scene,"mirrorPromptAngle",desk_rotation(d));
+        cJSON_AddNumberToObject(scene,"mirrorPromptAt",(double)desk_millis());
+        cJSON_Delete(status);return scene;
+    }
     int left=portrait?122:76,top=portrait?184:213,unit=portrait?32:23;
-    const char *title=playing?(paused?"已暂停":"正在播放"):pending?"正在缓冲":failed==2?"接收服务暂不可用":!ready?"等待连接 Wi-Fi":
+    const char *title=waiting?"正在连接手机":discover&&!playing&&!pending&&(!ready||!failed)?"可在手机上搜索":playing?(paused?"已暂停":"正在播放"):pending?"正在缓冲":failed==2?"接收服务暂不可用":!ready?"等待连接 Wi-Fi":
         failed==4?"请降低清晰度":failed==5?"播放超时":failed==7?"视频解码停滞":failed?"无法播放此媒体":"等待投屏";
-    const char *state=!ready||failed?(p==&home_dark?"#F3BA74":"#985406"):accent;
+    const char *state=!wireless&&(!ready||failed)?(p==&home_dark?"#F3BA74":"#985406"):accent;
     rect(&c,(Box){left,top+unit/3,14,14},7,state);
     label(&c,"tv-state",(Box){left+28,top-3,600,52},title,unit,state,"left");
     label(&c,"tv-name",(Box){left-4,top+(portrait?51:40),portrait?780:530,128},dj_str(status,"name","DSC"),portrait?92:68,p->ink,"left");
@@ -500,7 +564,9 @@ cJSON *desk_tv_scene(Desk *d){
         label(&c,"tv-progress",(Box){left,step+41,w,45},pending?"正在打开媒体…":info,unit,p->muted,"left");
     }else{
         const char *steps[2]={d->direct.phase==DIRECT_READY?"加入本屏的 DIRECT 网络":"手机与屏幕连接同一 Wi-Fi","打开播放器，点「投屏」选择此设备"};
-        if(failed==2){steps[0]="检查屏幕的无线网络";steps[1]="退出投屏，再重新进入";}
+        if(waiting){steps[0]="正在建立直连";steps[1]="请保持手机投屏页面打开";}
+        else if(discover&&(!ready||!failed)){steps[0]="打开手机系统的「无线投屏」";steps[1]="选择上方设备，在本屏确认";}
+        else if(failed==2){steps[0]="检查屏幕的无线网络";steps[1]="退出投屏，再重新进入";}
         else if(!ready){steps[0]="返回桌面，点「网络」连接 Wi-Fi";steps[1]="手机连接同一网络后再投屏";}
         else if(failed==4){steps[0]="在手机上选择 720p 或更低清晰度";steps[1]="重新投屏，无需退出此页";}
         else if(failed==6){steps[0]="播放器配置不可用";steps[1]="请重启屏幕后重试";}
@@ -523,16 +589,18 @@ cJSON *desk_tv_scene(Desk *d){
         rect(&c,(Box){mid-size/2,y,size,size},17,p->paper);
         svg_icon(&c,ready?"monitor":"wifi",(Box){mid-48,y+size/2-48,96,96},p->muted);
     }
-    const char *caption=matrix[0]?(d->direct.phase==DIRECT_READY?"扫码发送媒体":"扫码投屏"):ready?"使用播放器投屏":"尚未连接";
-    const char *note=matrix[0]?(busy?"在手机上控制播放":d->direct.phase==DIRECT_READY?"请先加入直连网络":"发送照片或媒体链接"):ready?"在投屏列表中选择本屏":"联网后显示二维码";
+    const char *caption=matrix[0]?(d->direct.phase==DIRECT_READY?"扫码发送媒体":"扫码投屏"):wireless?"手机无线镜像":ready?"使用播放器投屏":"尚未连接";
+    const char *note=matrix[0]?(busy?"在手机上控制播放":d->direct.phase==DIRECT_READY?"请先加入直连网络":"照片、视频、音乐或媒体链接"):wireless?"无需扫码或安装应用":ready?"在投屏列表中选择本屏":"联网后显示二维码";
     label(&c,"tv-scan",(Box){mid-202,y+size+21,404,54},caption,portrait?36:26,p->ink,"center");
     label(&c,"tv-hint",(Box){mid-202,y+size+(portrait?82:65),404,46},note,portrait?28:19,p->muted,"center");
     c.offset=extent-768;
     segment(&c,32,651,992,651,1,p->edge);
     svg_icon(&c,busy?"volume-2":"monitor",(Box){49,694,28,28},p->muted);
-    label(&c,"tv-protocol",(Box){91,695,620,42},playing?"点按暂停或继续，转动滚轮调音量":"DLNA    ·    视频、音乐和照片",20,p->muted,"left");
-    rect(&c,(Box){792,679,192,58},16,p->selected);
-    label(&c,"tv-close",(Box){792,693,192,42},busy?"停止播放":"退出投屏",22,p->ink,"center");
+    label(&c,"tv-protocol",(Box){91,695,672,42},busy?"转动滚轮调音量，按下打开选项":*whint?whint:wireless?"Miracast 镜像   ·   按滚轮打开选项":"DLNA 播放器   ·   DSC 手机镜像   ·   按滚轮打开选项",20,p->muted,"left");
+    cJSON *options=node(&c,"rect","tv-options-box",(Box){792,679,192,58},p->selected);
+    cJSON_AddNumberToObject(options,"radius",16*c.scale);
+    cJSON_AddNumberToObject(scene,"tvOptionsAngle",desk_rotation(d));
+    label(&c,"tv-options",(Box){792,693,192,42},"投屏选项",22,p->ink,"center");
     cJSON_Delete(status);return scene;
 }
 cJSON *desk_home_scene(Desk *d){
@@ -624,7 +692,7 @@ cJSON *desk_home_scene(Desk *d){
         label(&c,NULL,(Box){b.x,b.y+44,b.w,30},controls[panels[i]-1],18,c.palette->ink,"center");
     }
     cJSON_AddNumberToObject(scene,"sheetStart",cJSON_GetArraySize(c.nodes));c.serial=1200;
-    if(d->home.panel)draw_panel(d,&c);
+    if(d->home.panel)draw_panel(d,&c,battery);
     cJSON_Delete(ids);return scene;
 }
 
@@ -647,10 +715,28 @@ static int select_card(Desk *d,const cJSON *ids,int index,char *error){
     d->next_carousel=now+(uint64_t)dj_num(d->settings,"carouselSeconds",20)*1000;
     return desk_render(d,error);
 }
+/* The temporary output gain of a player is not the master slider value. */
+static int speaker_start(Desk *d,char *error){
+    int master=(int)dj_num(d->settings,"speakerVolume",-1);
+    if(master<0&&!desk_speaker_level(-1,&master,error))return 0;
+    d->home.volume=clamp(master,0,100);return 1;
+}
 static int set_speaker_volume(Desk *d,int requested,char *error){
-    int level;
-    if(!desk_speaker_level(clamp(requested,0,100),&level,error))return 0;
+    int level=clamp(requested,0,100),actual;
+    if(!desk_tv_owns_volume(d)&&!desk_speaker_level(level,&actual,error))return 0;
     d->home.volume=level;return 1;
+}
+/* Publish one logical percentage to both widgets before applying the DAC
+ * preview. Only release persists it. A failed preview never leaves a fake
+ * percentage on screen or changes the saved preference. */
+static int speaker_preview(Desk *d,int center,int level,char *error){
+    int old=d->home.volume;
+    if(level==old)return 1;
+    d->home.volume=level;
+    if(desk_renderer_slider(d,center?"center-volume-slider":"home-volume-slider",
+            center?"center-volume-value":"home-volume-value",level/100.,level,error)&&
+       set_speaker_volume(d,level,error))return 1;
+    char ignored[DESK_ERR];d->home.volume=old;desk_render(d,ignored);return 0;
 }
 static int page_step(Desk *d,int delta,char *error){
     cJSON *ids=desk_card_order(d);int n=cJSON_GetArraySize(ids),ok=1;
@@ -671,7 +757,7 @@ static int open_panel(Desk *d,int panel,char *error){
     d->home.brightness=0;d->home.dock=panel;d->home.option=panel==STREAM?9:0;
     d->home.panel=d->home.panel==panel?0:panel;
     if(d->home.panel==SOUND){
-        char ignored[DESK_ERR];d->home.volume=-1;desk_speaker_level(-1,&d->home.volume,ignored);
+        char ignored[DESK_ERR];if(!speaker_start(d,ignored))d->home.volume=-1;
     }
     return desk_render(d,error);
 }
@@ -740,7 +826,7 @@ int desk_home_key(Desk *d,const char *key,int delta,char *error){
     }
     if(!strcmp(key,"click")){
         if(h->panel){
-            if(h->panel==BRIGHTNESS){h->panel=0;return desk_render(d,error);}
+            if(h->panel==BRIGHTNESS||h->panel==SOUND){h->panel=0;return desk_render(d,error);}
             return activate_row(d,h->option,error);
         }
         if(h->dock)return open_panel(d,h->dock,error);
@@ -752,10 +838,15 @@ int desk_home_key(Desk *d,const char *key,int delta,char *error){
     }
     if(strcmp(key,"rotate")||!delta)return 1;
     if(h->panel){
-        if(h->panel==BRIGHTNESS)return save_field(d,"brightness",cJSON_CreateNumber(clamp(brightness(d)+delta*5,5,100)),error);
-        if(h->panel==SOUND){
-            if(h->volume<0&&!desk_speaker_level(-1,&h->volume,error))return 0;
-            return save_field(d,"speakerVolume",cJSON_CreateNumber(clamp(h->volume+delta*5,0,100)),error);
+        if(h->panel==BRIGHTNESS||h->panel==SOUND){
+            int sound=h->panel==SOUND;
+            if(sound&&h->volume<0&&!desk_speaker_level(-1,&h->volume,error))return 0;
+            DeskBatteryView battery=desk_battery_view();
+            int cap=sound?100:brightness_cap_for(battery),current=sound?h->volume:brightness_at(d,cap);
+            int next=clamp(current+clamp(delta,-20,20)*5,sound?0:5,cap);
+            /* A detent at the ceiling must not overwrite a higher POWER preference. */
+            if(next==current)return sound||!slider_power_changed(h,battery)||desk_render(d,error);
+            return save_field(d,sound?"speakerVolume":"brightness",cJSON_CreateNumber(next),error);
         }
         n=rows(h->panel);
         if(n)h->option=wrap(h->option+delta,n);
@@ -806,7 +897,10 @@ static int tap(Desk *d,double x,double y,const HomeUpright *portrait,char *error
                 return 1;
             }
             if(h->panel==SOUND){
-                if(inside(sound_mic(b),x,y)){h->option=0;return activate_row(d,0,error);}
+                Box mic=sound_mic(b);
+                if(inside(mic,x,y)&&inside(mic,h->down_x,h->down_y-(portrait?portrait->footer:0))){
+                    h->option=0;return activate_row(d,0,error);
+                }
                 return 1;
             }
             for(i=0;i<rows(h->panel);i++)if(inside(row_box(b,i),x,y)){h->option=i;return activate_row(d,i,error);}
@@ -860,11 +954,9 @@ static int tap(Desk *d,double x,double y,const HomeUpright *portrait,char *error
     }
     return 1;
 }
-static int slider_value(double x){
-    Box s=slider(popup(BRIGHTNESS));return clamp(5+(int)lround((x-s.x)*95./s.w),5,100);
-}
-static int volume_slider_value(double x){
-    Box s=sound_slider(popup(SOUND));return clamp((int)lround((x-s.x)*100./s.w),0,100);
+static int slider_value(const DeskHome *h,double x){
+    Box s=slider(popup(h->panel));int sound=h->panel==SOUND,low=sound?0:5;
+    return clamp(low+(int)lround((x-s.x)*(100.-low)/s.w),low,sound?100:h->slider_cap);
 }
 int desk_home_dragging_slider(const Desk *d){
     const DeskHome *h=&d->home;
@@ -898,17 +990,15 @@ void desk_home_slider_sync(Desk *d,const cJSON *next){
 static int move_slider(Desk *d,double x,uint64_t now,char *error){
     DeskHome *h=&d->home;
     if(h->panel==BRIGHTNESS){
-        int level=slider_value(x),previous=brightness(d);
+        int level=slider_value(h,x),previous=brightness_at(d,h->slider_cap);
         h->brightness=level;
         desk_display_input_at(d,now,time(NULL));
         if(level==previous)return 1;
         return desk_renderer_slider(d,"home-brightness-slider","home-brightness-value",(level-5)/95.,level,error);
     }
-    int level=volume_slider_value(x);
+    int level=slider_value(h,x);
     desk_display_input_at(d,now,time(NULL));
-    if(level==h->volume)return 1;
-    if(!set_speaker_volume(d,level,error))return 0;
-    return desk_renderer_slider(d,"home-volume-slider","home-volume-value",h->volume/100.,h->volume,error);
+    return speaker_preview(d,0,level,error);
 }
 static int begin_deck_drag(Desk *d,char *error){
     DeskHome *h=&d->home;
@@ -960,13 +1050,13 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         int dirty=h->brightness>0,editing=h->gesture==9;h->pressed=0;h->gesture=0;
         if(editing)return desk_render(d,error);
         desk_renderer_home_drag(d,0);
-        if(dirty){
-            h->brightness=(int)dj_num(d->settings,"brightness",35);
-            desk_display_poll(d);h->brightness=0;return desk_render(d,error);
-        }
+        if(dirty){restore_brightness(d);return desk_render(d,error);}
         return 1;
     }
+    /* A new pointer can take over after a missed UP. Restore the unfinished
+     * preview before taking a fresh starting value for the next drag. */
     if(!strcmp(phase,"down")){
+        if(desk_home_dragging_slider(d)&&!desk_home_touch(d,"cancel",px,py,error))return 0;
         if(h->gesture==4){h->pressed=0;desk_renderer_home_drag(d,0);}
         h->pressed=1;h->drop_moved=0;h->down_x=x;h->down_y=y;h->down_ms=now;h->notice[0]=0;h->brightness=0;h->gesture=0;
         if(strcmp(dj_str(d->settings,"mode","cards"),"cards")){
@@ -982,14 +1072,22 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
         }
         if(!d->focused&&!h->panel&&y>=deck_top&&y<deck_bottom)desk_renderer_deck_press(d);
         if(!d->focused&&(h->panel==BRIGHTNESS||h->panel==SOUND)&&inside(slider_hit_area(h->panel),x,y-(upright?p.footer:0))){
-            if(h->panel==SOUND&&h->volume<0&&!desk_speaker_level(-1,&h->volume,error))return 1;
-            h->volume_start=h->volume;
+            if(h->panel==SOUND){
+                if(h->volume<0&&!desk_speaker_level(-1,&h->volume,error)){h->pressed=0;return 1;}
+                h->volume_start=h->volume;
+            }else if(slider_power_changed(h,desk_battery_view())){
+                /* Refresh a stale track before accepting a new gesture. */
+                if(!desk_render(d,error)){h->pressed=0;return 0;}
+            }
             h->gesture=h->panel==BRIGHTNESS?DRAG_BRIGHTNESS:DRAG_VOLUME;
             return move_slider(d,x,now,error);
         }
         return 1;
     }
     if(!h->pressed)return 1;
+    if(h->gesture==DRAG_BRIGHTNESS&&slider_power_changed(h,desk_battery_view())){
+        h->pressed=h->gesture=0;restore_brightness(d);return desk_render(d,error);
+    }
     if(h->gesture==DRAG_MUSIC){
         int draw=desk_music_scrub(d,phase,x/HOME_W,y/HOME_H);
         if(!strcmp(phase,"up"))h->pressed=h->gesture=0;
@@ -1110,13 +1208,11 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
     }
     if(strcmp(dj_str(d->settings,"mode","cards"),"cards"))return 1;
     if(kind==DRAG_BRIGHTNESS&&h->panel==BRIGHTNESS){
-        int saved=(int)dj_num(d->settings,"brightness",35),value=slider_value(x);
+        int saved=(int)dj_num(d->settings,"brightness",35),value=slider_value(h,x);
         int ok=move_slider(d,x,now,error);h->brightness=0;
-        if(ok&&value!=saved)ok=save_field(d,"brightness",cJSON_CreateNumber(value),error);
-        if(!ok){
-            char ignored[DESK_ERR];h->brightness=saved;desk_display_poll(d);
-            h->brightness=0;desk_render(d,ignored);
-        }
+        if(ok&&value!=clamp(saved,5,h->slider_cap))ok=save_field(d,"brightness",cJSON_CreateNumber(value),error);
+        else if(saved!=value)restore_brightness(d);
+        if(!ok){char ignored[DESK_ERR];restore_brightness(d);desk_render(d,ignored);}
         return ok;
     }
     if(kind==DRAG_VOLUME&&h->panel==SOUND){
@@ -1146,6 +1242,12 @@ int desk_home_touch(Desk *d,const char *phase,double px,double py,char *error){
 int desk_home_sample(Desk *d,uint64_t now){
     DeskHome *h=&d->home;int dirty=now>=h->next_preview;
     if(dirty)h->next_preview=now+1000;
+    /* Keep an open track current even if the finger has stopped moving. A
+     * pending UP from the old power source cannot commit the new ceiling. */
+    if(h->panel==BRIGHTNESS&&slider_power_changed(h,desk_battery_view())){
+        if(h->gesture==DRAG_BRIGHTNESS){h->pressed=h->gesture=0;restore_brightness(d);}
+        dirty=1;
+    }
     if(h->pressed&&!h->gesture&&!h->panel&&now-h->down_ms>=500&&dj_bool(d->frame,"grid",0)){
         int w=(int)dj_num(d->frame,"width",1024),ht=(int)dj_num(d->frame,"height",768);
         cJSON *ids=desk_card_order(d);TilePlan plan=tile_plan(d,ids,ht>w?home_upright(w,ht).footer:0);

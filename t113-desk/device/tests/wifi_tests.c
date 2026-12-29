@@ -4,10 +4,17 @@
 #include <stdlib.h>
 #include <string.h>
 #define DSC_WIFI_TEST 1
+#include "../include/desk_lan.h"
 static uint64_t now;
 static uint64_t desk_millis(void){return now;}
 static int fake_request(const char*,char*,int,int*);
-static int fake_lease(int release){(void)release;return 0;}
+static int dhcp,releases,renews;
+static const char *override_ip;
+static int fake_lease(int release){
+    if(!dhcp)return 0;
+    if(release)releases++;else renews++;
+    return 1;
+}
 static int event=1;
 static int fake_event(void){return event;}
 #include "../src/wifi_control.inc"
@@ -33,6 +40,10 @@ static int fake_request(const char *cmd,char *out,int cap,int *monitor){
     if(!strcmp(cmd,"ATTACH"))*monitor=1;
     else if(!strcmp(cmd,"STATUS")){
         if(no_status){no_status--;return 0;}
+        if(override_ip){
+            snprintf(out,cap,"wpa_state=COMPLETED\nid=%d\nssid=%c\nip_address=%s",active,active==4?'A':'B',override_ip);
+            return 1;
+        }
         s=active==8?"wpa_state=COMPLETED\nid=8\nssid=B\nip_address=192.0.2.1":
           active==4?"wpa_state=COMPLETED\nid=4\nssid=A\nip_address=192.0.2.2":"wpa_state=ASSOCIATING";
     }else if(!strcmp(cmd,"LIST_NETWORKS")){
@@ -72,6 +83,23 @@ int main(void){
     w.target=(Network){.name="C",.saved=-1};w.temporary=12;WifiPlan plan;
     CHECK(wifi_save_file(&w,&plan)&&plan.preferred==14&&strstr(file,"ssid=43"));
     CHECK(wifi_prefer(NULL)&&writes==4);
-    strcat(file,"# DSC: 44\nnetwork={\n");CHECK(!wifi_prefer(NULL)&&writes==4);
+    /* A late deconfig must not turn an address from B into a successful join
+     * on A. Two different networks can then lease the same address. */
+    dhcp=1;override_ip="10.54.48.157";w.target=w.list[0];wifi_join(&w);
+    tick(&w);tick(&w);CHECK(active==4&&releases==1&&renews==0);
+    tick(&w);tick(&w);CHECK(renews==0&&w.joining&&saves==3);
+    override_ip="0.0.0.0";tick(&w);CHECK(renews==1&&w.joining);
+    tick(&w);CHECK(w.joining&&saves==3);
+    override_ip="10.54.48.157";CHECK(tick(&w)==2&&!w.joining&&saves==4);
+    DeskLan pc={0};desk_lan_observe(&pc,"A","192.168.1.137");
+    desk_lan_contact(&pc,"127.0.0.1",1);CHECK(!pc.seen);
+    desk_lan_contact(&pc,"192.168.1.137",10);CHECK(desk_lan_recent(&pc,"192.168.1.137",20));
+    desk_lan_observe(&pc,"B","192.168.1.137");CHECK(!desk_lan_recent(&pc,"192.168.1.137",25));
+    CHECK(!strcmp(pc.last_good,"A"));desk_lan_observe(&pc,"B","10.54.48.157");
+    desk_lan_contact(&pc,"192.168.1.137",30);CHECK(!pc.seen);
+    desk_lan_contact(&pc,"10.54.48.157",45);CHECK(desk_lan_recent(&pc,"10.54.48.157",46));
+    CHECK(!desk_lan_recent(&pc,"10.54.48.157",12045));
+    desk_lan_reset(&pc);CHECK(!pc.seen&&!strcmp(pc.last_good,"B"));
+    strcat(file,"# DSC: 44\nnetwork={\n");CHECK(!wifi_prefer(NULL)&&writes==5);
     puts("Wi-Fi: migration, scan recovery, stale IDs, late responses, fallback and rollback passed");return 0;
 }

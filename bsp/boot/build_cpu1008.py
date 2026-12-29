@@ -1,7 +1,7 @@
 """Local-only, byte-audited Android appended-DTB OPP enablement. No device operations."""
-import hashlib,json,struct,zlib
+import hashlib,json,os,struct,zlib
 from pathlib import Path
-SOURCE=Path(r'E:\VMware\T113S3-build\side-screen\boot\side-screen-v1.img')
+SOURCE=Path(os.environ.get('DSC_TINA_BASE', Path.home() / 'T113S3-build')) / 'side-screen/boot/side-screen-v1.img'
 OUT=Path(__file__).resolve().parent
 def sha(b):return hashlib.sha256(b).hexdigest()
 def properties(b):

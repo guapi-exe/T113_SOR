@@ -57,7 +57,46 @@ int video_hevc_available(void){return access("/usr/lib/libawh265.so",R_OK)==0;}
 #endif
 void video_set_hevc(int enabled){hevc=!!enabled;}
 static int width=VIDEO_W,height_px=VIDEO_H,allow_direct;
+#ifdef DSC_PHONE_VIDEO
+#include "../../../device/include/wfd_portrait.h"
+#include "wfd_alloc.inc"
+enum { PHONE_NONE,PHONE_WFD,PHONE_APP };
+static int phone_layout,phone_view;
+int video_phone_view(void){return phone_view;}
+int video_cycle_view(void){
+    if(!phone_layout||!shown)return -1;
+    int old=phone_view;
+    phone_view=(old+1)%DSC_VIEW_COUNT;
+    if(video_show()==0)return 0;
+    phone_view=old;
+    video_show();
+    return -1;
+}
+static DscWfdPortrait wfd_bars;
+static DscWfdProjection wfd_presented;
+static uint32_t wfd_sampled;
+int video_wfd_projection(DscWfdProjection *out){
+    if(!out||!shown||!phone_layout||!wfd_presented.w)return 0;
+    *out=wfd_presented;return 1;
+}
+static int set_phone_mode(unsigned w,unsigned h,int mode,int use_hevc){
+    if(decoder)return -1;
+    wfd_bars=(DscWfdPortrait){0};wfd_presented=(DscWfdProjection){0};wfd_sampled=0;
+    width=(int)w;height_px=(int)h;hevc=!!use_hevc;allow_direct=0;phone_layout=mode;
+    video_source_orientation(0);
+    return 0;
+}
+int video_set_wfd_mode(unsigned w,unsigned h){
+    return dsc_wfd_resolution(w,h)?set_phone_mode(w,h,PHONE_WFD,0):-1;
+}
+int video_set_mobile_mode(unsigned w,unsigned h,int use_hevc){
+    return dsc_mobile_resolution(w,h)?set_phone_mode(w,h,PHONE_APP,use_hevc):-1;
+}
+#endif
 void video_set_mode(unsigned profile,int fbfd,int wide){
+#ifdef DSC_PHONE_VIDEO
+    phone_layout=PHONE_NONE;
+#endif
     /* A mapped 1080p session can leave seven old DMA buffers pinned while
      * the menu is visible. Use the same checked VI path on either link. */
     allow_direct=wide&&(profile==0||profile==3);
@@ -115,6 +154,12 @@ static int start_decoder(void){
     /* Native has one fewer DMA surface. Keep its existing allocation. */
     config.nDisplayHoldingFrameBufferNum=width==2048?3:RETIRED_FRAMES+1;
     config.nVbvBufferSize=1024*1024;config.bDisable3D=1;
+#ifdef DSC_PHONE_VIDEO
+    if(phone_layout){
+        config.nDisplayHoldingFrameBufferNum=dsc_phone_holding(width,height_px);
+        if(!wfd_guard(&config))return -1;
+    }
+#endif
     return InitializeVideoDecoder(decoder,&info,&config);
 }
 static void retire_oldest(void){
@@ -124,6 +169,13 @@ static void retire_oldest(void){
     wait_release(retire_us[slot]);
     ReturnPicture(decoder,previous[slot]);previous[slot]=NULL;
     retire_current+=clock_us()-began;
+}
+/* A 2048-wide mobile image is not the desktop pacing profile. */
+static int native_desktop(void){
+#ifdef DSC_PHONE_VIDEO
+    if(phone_layout)return 0;
+#endif
+    return width==2048;
 }
 static int decode_inner(const uint8_t *packet,size_t bytes,uint32_t sequence){
     if(!bytes||bytes>1024*1024)return -1;
@@ -145,9 +197,14 @@ static int decode_inner(const uint8_t *packet,size_t bytes,uint32_t sequence){
      * The third slot only holds a pointer until the next packet is queued:
      * no extra DMA surface, and no earlier return to the decoder. */
     retire_oldest();
-    /* HEVC allocates its references on the first IDR. Allow startup
-     * without adding another frame of queueing to steady playback. */
-    int64_t deadline=clock_us()+((cold&&hevc)?320000:26000);
+    /* Allocate the reference pool on the first IDR. A high-resolution AVC
+     * startup can also miss the steady-state 26 ms poll window. Keep the
+     * desktop receiver and every follow-up frame on their old deadlines. */
+    int startup=cold&&hevc;
+#ifdef DSC_PHONE_VIDEO
+    if(cold&&phone_layout&&width*height_px>1280*960)startup=1;
+#endif
+    int64_t deadline=clock_us()+(startup?320000:26000);
     do{
         int64_t engine_start=clock_us();
         int rc=DecodeVideoStream(decoder,0,0,0,0);
@@ -173,7 +230,7 @@ static int decode_inner(const uint8_t *packet,size_t bytes,uint32_t sequence){
                 ReturnPicture(decoder,picture);return -1;
             }
             /* Bound fast presentations without delaying a late frame. */
-            if(shown&&width==2048){
+            if(shown&&native_desktop()){
 #ifndef DSC_PHONE_VIDEO
                 if(native60)pace_native();else
 #endif
@@ -187,7 +244,7 @@ static int decode_inner(const uint8_t *packet,size_t bytes,uint32_t sequence){
         }
         if(rc==VDECODE_RESULT_NO_BITSTREAM){
             int64_t wait_start=clock_us();
-            usleep(width==2048?180:450);
+            usleep(native_desktop()?180:450);
             sleep_current+=clock_us()-wait_start;
         }
         if(rc==VDECODE_RESULT_NO_FRAME_BUFFER)return -1;
@@ -244,8 +301,19 @@ static int rotated_fd(int fd,int stride,int padded,int *rw,int *rh){
         return CdcGetBufferFd(memory,rotbuf[rot_live]);
     int slot=rot_next;rot_next=(rot_next+1)%3;wait_release(rot_until[slot]);
     size_t bytes=(size_t)*rw**rh*3/2;
-    if(rot_capacity[slot]<bytes){if(rotbuf[slot])CdcMemPfree(memory,rotbuf[slot],NULL,NULL);
-        rotbuf[slot]=CdcMemPalloc(memory,bytes,NULL,NULL);rot_capacity[slot]=rotbuf[slot]?bytes:0;}
+    if(rot_capacity[slot]<bytes){
+        struct ScMemOpsS *pool=memory;
+#ifdef DSC_PHONE_VIDEO
+        if(phone_layout){
+            int slots=0;
+            for(int i=0;i<3;i++)if(rot_capacity[i]<bytes)slots++;
+            if(!wfd_available((int)((bytes+1023)/1024)*slots))return -1;
+            pool=&wfd_ops;
+        }
+#endif
+        if(rotbuf[slot])CdcMemPfree(memory,rotbuf[slot],NULL,NULL);
+        rotbuf[slot]=CdcMemPalloc(pool,bytes,NULL,NULL);rot_capacity[slot]=rotbuf[slot]?bytes:0;
+    }
     if(!rotbuf[slot])return -1;
     int out=CdcGetBufferFd(memory,rotbuf[slot]);if(out<0)return -1;
     if(rotator<0&&!rot_bypass){rotator=open("/dev/g2d",O_RDWR|O_CLOEXEC);if(rotator<0)rot_bypass=1;}
@@ -362,9 +430,36 @@ static int show_inner(void){
         fb->crop.x=fb->crop.y=0;fb->crop.width=(int64_t)rw<<32;fb->crop.height=(int64_t)rh<<32;
         if(rotation!=180)layer.info.screen_win=(struct disp_rect){DSC_STREAM_LEFT,0,DSC_STREAM_WIDTH,1536};
     }
+#ifdef DSC_PHONE_VIDEO
+    DscWfdProjection next_wfd={0};
+    if(phone_layout){
+        /* Capture APIs and Miracast senders can both embed a second matte.
+         * Never scan decoder padding, and sample each picture only once. */
+        if(wfd_sampled!=current_sequence){
+            int x=current->nLeftOffset,y=current->nTopOffset;
+            if(x>=0&&y>=0&&!((x|y|stride)&1)&&stride<=4096&&x<=stride-width&&y<=(int)height-height_px){
+                const uint8_t *luma=(const uint8_t*)current->pData0+y*stride+x;
+                const uint8_t *colour=(const uint8_t*)current->pData1+(y/2)*stride+x;
+                dsc_phone_mattes(&wfd_bars,luma,colour,stride,width,height_px);
+            }else wfd_bars=(DscWfdPortrait){0};
+            wfd_sampled=current_sequence;
+        }
+        next_wfd=dsc_phone_layout(width,height_px,rotation,wfd_bars.trim,wfd_bars.trim_y,phone_view);
+        if(!next_wfd.w||!next_wfd.h)return -1;
+        int side=rotation==90||rotation==270;
+        int64_t inset_x=(int64_t)(side?next_wfd.trim_y:next_wfd.trim)<<32;
+        int64_t inset_y=(int64_t)(side?next_wfd.trim:next_wfd.trim_y)<<32;
+        fb->crop.x+=inset_x;fb->crop.width-=2*inset_x;
+        fb->crop.y+=inset_y;fb->crop.height-=2*inset_y;
+        layer.info.screen_win=(struct disp_rect){next_wfd.x,next_wfd.y,next_wfd.w,next_wfd.h};
+    }
+#endif
     /* Hold old DMA pictures for two refresh periods from the submit, not
      * from decode. The driver may block here until the next refresh. */
     if(shown&&previous[0]&&retire_us[0])retire_us[0]=clock_us()+DISPLAY_HOLD_US;
+#ifndef DSC_PHONE_VIDEO
+    if(!shown&&native_scanout_visible())align_first_scan();
+#endif
     direct_reason=rotation||!allow_direct?8:direct_eligible((size_t)plane);
     if(!direct_reason){
         if(set_direct_layer(&layer,(size_t)plane)==0){
@@ -386,21 +481,24 @@ static int show_inner(void){
         struct disp_layer_config2 check={0};
         shown=1;
         if(layer_ioctl(DISP_LAYER_GET_CONFIG2,&check)<0||!check.enable||check.info.fb.format!=fb->format||
-           check.info.screen_win.width!=layer.info.screen_win.width||check.info.screen_win.height!=1536||
+           check.info.screen_win.width!=layer.info.screen_win.width||check.info.screen_win.height!=layer.info.screen_win.height||
            check.info.fb.crop.width!=fb->crop.width||check.info.fb.crop.height!=fb->crop.height){video_hide();return -1;}
     }
 
 #ifndef DSC_PHONE_VIDEO
     if(native_scanout_hide()<0){video_hide();return -1;}
+#else
+    /* Only publish a transform for a successfully submitted frame. */
+    if(phone_layout)wfd_presented=next_wfd;
 #endif
     shown=1;return 0;
 }
 int video_show(void){
     int64_t began=clock_us();int rc=show_inner();unsigned elapsed=clock_us()-began;
     if(!rc){
-        last_present_us=began;
+        last_present_us=clock_us();
 #ifndef DSC_PHONE_VIDEO
-        record_native(began);
+        record_native(last_present_us);
 #endif
     }
     if(++show_seen>8){show_samples++;show_sum+=elapsed;if(elapsed>show_peak)show_peak=elapsed;}
@@ -418,13 +516,25 @@ uint32_t video_crc(void){
     }
     return crc;
 }
+#ifndef DSC_PHONE_VIDEO
+int video_direct_visible(void){return shown&&direct_active;}
+/* The caller verified that VI was disabled in the replacement batch. */
+void video_direct_retired(void){
+    shown=direct_active=0;hide_fence_us=clock_us()+DISPLAY_HOLD_US;
+}
+#endif
 void video_hide(void){
 #ifndef DSC_PHONE_VIDEO
     stop_panel_clock();
 #endif
     if(!shown)return;
     struct disp_layer_config2 layer={0};
-    if(layer_ioctl(DISP_LAYER_SET_CONFIG2,&layer)==0){shown=direct_active=0;hide_fence_us=clock_us()+DISPLAY_HOLD_US;}
+    if(layer_ioctl(DISP_LAYER_SET_CONFIG2,&layer)==0){
+        shown=direct_active=0;hide_fence_us=clock_us()+DISPLAY_HOLD_US;
+#ifndef DSC_PHONE_VIDEO
+        cursor_video_released();
+#endif
+    }
 }
 int video_proof(uint8_t *grid,size_t capacity,uint32_t *sequence){
     size_t plane=VIDEO_PROOF_W*VIDEO_PROOF_H;
@@ -457,6 +567,9 @@ void video_close(void){
     stop_panel_clock();native60=0;
 #endif
     if(shown){video_hide();if(shown){fprintf(stderr,"Video layer disable failed; retaining live DMA buffers\n");return;}}
+#ifdef DSC_PHONE_VIDEO
+    phone_layout=PHONE_NONE;phone_view=DSC_VIEW_AUTO;wfd_presented=(DscWfdProjection){0};
+#endif
     wait_release(hide_fence_us);
     if(decoder){
         if(current)ReturnPicture(decoder,current);

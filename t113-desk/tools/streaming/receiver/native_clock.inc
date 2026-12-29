@@ -2,6 +2,7 @@
  * already queued kernel events; never block the central input/display lock
  * on a new uevent. Use a free-running deadline when that path is absent. */
 #include <linux/netlink.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include "native_pace.h"
 
@@ -11,6 +12,7 @@ static struct {
     uint64_t span, wait, edge_span;
     int64_t previous_edge, last_at_edge, history[4];
     unsigned scans, repeated, skipped, unknown;
+    unsigned starts, first_edges, first_wait;
     unsigned gaps, over20, over25, over33, longest, pulses, timer, commits;
 } timing;
 
@@ -78,6 +80,29 @@ static int64_t newest_refresh(void){
     }
     return newest;
 }
+/* A stopped desktop loses its VSYNC subscription. Prime the native clock
+ * before handing over RGB, not after the first VI address has already gone
+ * live. Only that transition pays a wait, bounded to one panel period. */
+static void align_first_scan(void){
+    if(!native60||shown||display<0)return;
+    start_panel_clock();
+    if(panel_fd<0)return;
+    int64_t begin=clock_us(),limit=begin+NATIVE_STEP_US;
+    while(clock_us()<limit){
+        int64_t edge=newest_refresh(),now=clock_us();
+        if(edge>=begin-300&&edge<=now&&native_edge(&cadence,edge,now)){
+            int64_t due=edge+NATIVE_PHASE_US;
+            timing.first_edges++;
+            if(due>now)wait_release(due<limit?due:limit);
+            break;
+        }
+        int64_t left=limit-now;
+        if(left<1000)break;
+        struct pollfd wait={.fd=panel_fd,.events=POLLIN};
+        if(poll(&wait,1,(int)(left/1000))<=0||!(wait.revents&POLLIN))break;
+    }
+    timing.first_wait+=(unsigned)(clock_us()-begin);timing.starts++;
+}
 static void pace_native(void){
     int64_t edge=newest_refresh(), now=clock_us();
     if(native_edge(&cadence,edge,now))timing.pulses++;
@@ -109,6 +134,6 @@ void video_cadence(char *out,size_t n){
         native60,timing.commits,timing.gaps,(unsigned long long)timing.span,timing.over20,timing.over25,
         timing.over33,timing.longest,timing.pulses,timing.timer,cadence.period,(unsigned long long)timing.wait);
     size_t used=strlen(out);
-    snprintf(out+used,n-used," vsync_n=%u vsync_us=%llu repeat_est=%u missed_est=%u unknown=%u",
-        timing.scans,(unsigned long long)timing.edge_span,timing.repeated,timing.skipped,timing.unknown);
+    snprintf(out+used,n-used," vsync_n=%u vsync_us=%llu repeat_est=%u missed_est=%u unknown=%u starts=%u first_edges=%u first_wait_us=%u",
+        timing.scans,(unsigned long long)timing.edge_span,timing.repeated,timing.skipped,timing.unknown,timing.starts,timing.first_edges,timing.first_wait);
 }

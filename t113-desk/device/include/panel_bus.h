@@ -21,9 +21,14 @@ static uint64_t micros(void)
     return (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
 }
 
+/* Display setup retains the original bus timing. The touch worker owns
+ * its lines exclusively and requests a shorter delay between GPIO ioctls. */
+#ifndef DSC_PANEL_BIT_US
+#define DSC_PANEL_BIT_US 5
+#endif
 static void bit_delay(void)
 {
-    uint64_t deadline = micros() + 5;
+    uint64_t deadline = micros() + DSC_PANEL_BIT_US;
     while (micros() < deadline) { }
 }
 
@@ -74,9 +79,24 @@ static int bus_cycle(GoodixBus *bus, int released)
 {
     if (!bus_line(bus, 1, released)) return -1;
     bit_delay();
+#if DSC_PANEL_BIT_US < 5
+    /* Both pins belong to the same handle. Sample SDA and check for
+     * stretching in one read; never accept data with SCL still low. */
+    struct gpiohandle_data pins = {0};
+    if (!bus_line(bus, 0, 1)) return -1;
+    bit_delay();
+    if (ioctl(bus->fd, GPIOHANDLE_GET_LINE_VALUES_IOCTL, &pins) < 0) return -1;
+    if (!pins.values[0]) {
+        if (!clock_high(bus)) return -1;
+        bit_delay();
+        if (ioctl(bus->fd, GPIOHANDLE_GET_LINE_VALUES_IOCTL, &pins) < 0 || !pins.values[0]) return -1;
+    }
+    int value = !!pins.values[1];
+#else
     if (!clock_high(bus)) return -1;
     bit_delay();
     int value = bus_level(bus, 1);
+#endif
     if (!bus_line(bus, 0, 0)) return -1;
     return value;
 }

@@ -46,8 +46,8 @@ int main(void){
     dj_set(d.settings,"brightness",cJSON_CreateNumber(100));
     dj_set(idle,"fadeSeconds",cJSON_CreateNumber(2));
     tick(&d,1000);REQUIRE(output(&d,100,100));
-    limit(35,"data-only");tick(&d,1010);
-    REQUIRE(output(&d,100,35)&&status(&d,100,100,35,-1));
+    limit(15,"data-only");tick(&d,1010);
+    REQUIRE(output(&d,100,15)&&status(&d,100,100,15,-1));
     limit(8,"sag");tick(&d,1020);
     REQUIRE(output(&d,100,8)&&status(&d,100,100,8,-1));
     unsigned writes=d.backlight_writes;
@@ -57,17 +57,17 @@ int main(void){
 
     /* A 2s fade must never delay a protection event. Neither the cap nor a
      * slider drag may overwrite the lower saved preference. */
-    dj_set(d.settings,"brightness",cJSON_CreateNumber(20));
-    tick(&d,1300);limit(35,"data-only");tick(&d,1310);
-    REQUIRE(output(&d,20,35));tick(&d,3300);
-    REQUIRE(output(&d,20,20)&&status(&d,20,20,20,-1));
+    dj_set(d.settings,"brightness",cJSON_CreateNumber(10));
+    tick(&d,1300);limit(15,"data-only");tick(&d,1310);
+    REQUIRE(output(&d,10,15));tick(&d,3300);
+    REQUIRE(output(&d,10,10)&&status(&d,10,10,10,-1));
     d.home.brightness=88;tick(&d,3400);
-    REQUIRE(output(&d,88,35)&&status(&d,88,88,35,-1));
+    REQUIRE(output(&d,88,15)&&status(&d,88,88,15,-1));
     d.home.brightness=64;tick(&d,3410);
-    REQUIRE(output(&d,64,35)&&status(&d,64,64,35,-1));
-    REQUIRE(dj_num(d.settings,"brightness",0)==20);
-    d.home.brightness=20;tick(&d,3420);d.home.brightness=0;tick(&d,3440);
-    REQUIRE(output(&d,20,20));
+    REQUIRE(output(&d,64,15)&&status(&d,64,64,15,-1));
+    REQUIRE(dj_num(d.settings,"brightness",0)==10);
+    d.home.brightness=10;tick(&d,3420);d.home.brightness=0;tick(&d,3440);
+    REQUIRE(output(&d,10,10));
 
     dj_set(d.settings,"brightness",cJSON_CreateNumber(100));tick(&d,3500);tick(&d,5500);
     REQUIRE(desk_display_action_at(&d,"sleep",5600,epoch,error));tick(&d,7600);
@@ -78,20 +78,20 @@ int main(void){
     REQUIRE(desk_display_input_at(&d,7900,epoch));tick(&d,9900);
     REQUIRE(d.display.state==DESK_DISPLAY_ACTIVE&&output(&d,100,8));
     REQUIRE(desk_display_action_at(&d,"standby",10000,epoch,error)&&output(&d,100,0));
-    limit(35,"data-only");REQUIRE(desk_display_action_at(&d,"wake",10100,epoch,error));
-    REQUIRE(output(&d,100,35)&&status(&d,100,100,35,-1));
+    limit(15,"data-only");REQUIRE(desk_display_action_at(&d,"wake",10100,epoch,error));
+    REQUIRE(output(&d,100,15)&&status(&d,100,100,15,-1));
     /* Exercise the independent platform clamp without display.c filtering. */
     limit(8,"sag");REQUIRE(desk_backlight_level(&d,100,error));
     REQUIRE(!over_limit&&d.backlight_last==8&&sample.brightness_effective==8);
 
     /* The external receiver owns PWM. A stale local slider and the previous
      * card PWM must not override its measurement or cause local writes. */
-    writes=d.backlight_writes;limit(35,"data-only");d.home.brightness=55;
+    writes=d.backlight_writes;limit(15,"data-only");d.home.brightness=55;
     dj_set(d.settings,"mode",cJSON_CreateString("wired"));
     dj_set(d.settings,"brightness",cJSON_CreateNumber(70));
-    sample.brightness_effective=31;tick(&d,10200);
-    REQUIRE(status(&d,70,70,31,1)&&sample.brightness_requested==70);
-    sample.brightness_effective=-1;tick(&d,10300);REQUIRE(status(&d,70,70,35,0));
+    sample.brightness_effective=13;tick(&d,10200);
+    REQUIRE(status(&d,70,70,13,1)&&sample.brightness_requested==70);
+    sample.brightness_effective=-1;tick(&d,10300);REQUIRE(status(&d,70,70,15,0));
     dj_set(d.settings,"mode",cJSON_CreateString("wireless"));
     dj_set(d.settings,"brightness",cJSON_CreateNumber(12));tick(&d,10400);
     REQUIRE(status(&d,12,12,12,0)&&d.backlight_writes==writes);

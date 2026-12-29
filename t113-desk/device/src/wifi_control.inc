@@ -20,7 +20,7 @@ enum { NET_OPEN, NET_PSK, NET_OTHER };
 typedef struct { char name[33];int secure,dbm,mhz,saved; } Network;
 typedef struct {
     Network list[40], target;
-    char current[33],address[24],password[65],digest[65],notice[120];
+    char current[33],address[24],previous_ip[24],password[65],digest[65],notice[120];
     int count,rssi,current_id,scan,monitor,joining,previous,temporary,associated;
     int previous_enabled[64],enabled_count;
     int scan_tries,waiting_scan,scan_error,scanning_status;
@@ -76,26 +76,7 @@ static int wifi_do(const char *verb,int id,const char *field){
     char buf[180],res[64];snprintf(buf,sizeof(buf),"%s %d%s%s",verb,id,field?" ":"",field?field:"");
     int ok=wifi_cmd(buf,res,sizeof(res))&&!strcmp(res,"OK");wifi_zero(buf,sizeof(buf));return ok;
 }
-static int wifi_digit(char v){return v<='9'?v-'0':tolower((unsigned char)v)-'a'+10;}
-static int wifi_name(char *dst,const char *src){
-    int n=0;dst[0]=0;
-    while(*src){
-        unsigned char c=*src++;
-        if(c=='\\'&&*src){c=*src++;
-            if(c=='x'&&isxdigit((unsigned char)src[0])&&isxdigit((unsigned char)src[1])){c=wifi_digit(src[0])*16+wifi_digit(src[1]);src+=2;}
-            else if(c!='\\'&&c!='"')return 0;
-        }
-        if(n>=32||c<32||c==127)return 0;
-        dst[n++]=(char)c;dst[n]=0;
-    }
-    /* Never pass malformed UTF-8 through the frame API. */
-    for(const unsigned char *q=(const unsigned char*)dst;*q;){
-        int a=*q++;if(a<128)continue;
-        if(a<194||a>244||(a==224&&*q<160)||(a==237&&*q>=160)||(a==240&&*q<144)||(a==244&&*q>=144))return 0;
-        for(int j=a<224?1:a<240?2:3;j;j--)if((*q++&192)!=128)return 0;
-    }
-    return n>0;
-}
+#include "wifi_name.h"
 static void wifi_hex(char *out,const void *data,int length){
     const unsigned char *p=data;const char *hex="0123456789abcdef";
     for(int i=0;i<length;i++){*out++=hex[p[i]>>4];*out++=hex[p[i]&15];}*out=0;
@@ -310,7 +291,7 @@ static int wifi_prepare(Wifi *w,uint64_t now){
     if(w->select_attempts>=3)return wifi_join_failed(w,"无法切换，请检查网络状态");
     if(w->temporary<0){
         if(!wifi_known(w,NULL,!w->snapshot))return 0;
-        if(!w->snapshot){w->snapshot=1;w->previous=w->current_id;}
+        if(!w->snapshot){w->snapshot=1;w->previous=w->current_id;strcpy(w->previous_ip,w->address);}
         id=t->saved;
         if(w->was_saved&&id<0)return 0;
         if(id<0||*w->password){
@@ -347,8 +328,23 @@ static int wifi_tick(Wifi *w,uint64_t now){
     if(!wifi_status(w))return 0;
     if(!w->joining)return strcmp(last,w->current)||strcmp(ip,w->address)||rssi!=w->rssi;
     if(w->current_id!=(w->temporary>=0?w->temporary:w->target.saved)||strcmp(w->current,w->target.name))return 0;
-    if(!w->associated){w->associated=wifi_lease(1)?1:2;wifi_note(w,"正在获取 IP 地址…");return 1;}
-    if(w->associated==1){wifi_lease(0);w->associated=2;return 0;}
+    /* STATUS can still report the old AP's lease after association. BusyBox
+     * runs deconfig on USR2. Observe it before USR1, so even a newly leased
+     * identical IP is valid, but a stale one can never save a preference. */
+    if(!w->associated){
+        w->associated=wifi_lease(1)?1:3;
+        w->next=now+160;wifi_note(w,"正在获取 IP 地址…");return 1;
+    }
+    if(w->associated==1){
+        if(*w->address){w->next=now+200;return 0;}
+        if(wifi_lease(0))w->associated=2;
+        return 0;
+    }
+    /* External DHCP managers must refresh the old address themselves. */
+    if(w->associated==3){
+        if(!*w->address)w->previous_ip[0]=0;
+        else if(w->previous!=w->current_id&&!strcmp(w->previous_ip,w->address))return 0;
+    }
     if(!*w->address)return 0;
     int saved=wifi_prefer(w);
     wifi_fallbacks(w,w->current_id);

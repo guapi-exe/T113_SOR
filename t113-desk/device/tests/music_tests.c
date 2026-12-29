@@ -51,7 +51,10 @@ int main(int argc,char **argv){
     dj_set(d.settings,"activeCardId",cJSON_CreateString("music"));dj_set(d.settings,"theme",cJSON_CreateString("dark"));
     if(argc>=4)snprintf(d.font_path,sizeof d.font_path,"%s",argv[3]);
     CHECK(desk_renderer_init(&d,NULL,err));DeskCard *card=desk_find(&d,"music");CHECK(card&&card->builtin&&card->enabled);
-    CHECK(desk_render(&d,err));image(&d,out,"local");
+    CHECK(desk_render(&d,err));image(&d,out,"music-offline");
+    CHECK(desk_music_remote(&d)&&!desk_music_ready(&d));
+    CHECK(find_id(d.frame,"actions","speaker")&&!find_id(d.frame,"actions","online"));
+    tap(&d,"local",.5);image(&d,out,"local");
     cJSON *v=desk_music_snapshot(&d),*rows=dj_get(v,"lines");CHECK(dj_num(v,"count",0)==1&&!strcmp(dj_str(v,"title",""),"晨光"));
     CHECK(cJSON_GetArraySize(rows)==3&&dj_num(v,"line",0)==1&&!strcmp(dj_str(cJSON_GetArrayItem(rows,0),"translation",""),"Morning"));
     CHECK(dj_num(cJSON_GetArrayItem(rows,1),"ms",0)==210);cJSON_Delete(v);
@@ -77,6 +80,14 @@ int main(int argc,char **argv){
     CHECK(left&&right&&strstr(dj_str(find_id(d.frame,"nodes","status"),"text",""),"320 kbps"));
     CHECK(cJSON_GetArrayItem(dj_get(left,"values"),23)->valuedouble<cJSON_GetArrayItem(dj_get(right,"values"),0)->valuedouble);
     if(fixture)CHECK(find_id(d.frame,"nodes","music-cover"));
+    /* A normal clock update must not rebuild the entire playback scene. */
+    cJSON *before=desk_renderer_status(&d);
+    dj_set(song,"positionMs",cJSON_CreateNumber(88900));
+    reply=desk_music_exchange(&d,song);CHECK(reply&&!desk_music_ready(&d));cJSON_Delete(reply);
+    CHECK(desk_render(&d,err));cJSON *after=desk_renderer_status(&d);
+    CHECK(dj_num(after,"fullFrames",0)==dj_num(before,"fullFrames",-1));
+    CHECK(dj_num(after,"partialFrames",0)>dj_num(before,"partialFrames",0));
+    cJSON_Delete(before);cJSON_Delete(after);
     tap(&d,"large",.5);image(&d,out,"lyrics");CHECK(find_id(d.frame,"nodes","word-3-tr"));
     tap(&d,"cue-96000",.5);reply=desk_music_exchange(&d,song);CHECK(reply&&dj_num(reply,"ms",0)==96000);cJSON_Delete(reply);
     reply=desk_music_exchange(&d,song);CHECK(reply&&!dj_get(reply,"action"));cJSON_Delete(reply);
@@ -91,6 +102,7 @@ int main(int argc,char **argv){
     reply=desk_music_exchange(&d,song);CHECK(reply&&!dj_get(reply,"action"));cJSON_Delete(reply);
     tap(&d,"toggle",.5);reply=desk_music_exchange(&d,song);CHECK(reply&&!strcmp(dj_str(reply,"action",""),"toggle"));cJSON_Delete(reply);
     d.focused=0;CHECK(desk_render(&d,err));CHECK(desk_music_remote(&d));
+    CHECK(find_id(d.frame,"nodes","home-music-level-L")&&find_id(d.frame,"nodes","home-music-level-R"));
     if(out){snprintf(path,sizeof path,"%s/music-home.ppm",out);CHECK(desk_renderer_ppm(&d,path,err));}
     cJSON *tile=desk_card_scene(&d,card);CHECK(tile&&desk_scene_valid(tile,err));cJSON_Delete(tile);
     d.focused=1;d.orientation.applied=90;dj_set(d.settings,"theme",cJSON_CreateString("light"));CHECK(desk_render(&d,err));image(&d,out,"portrait");
@@ -99,60 +111,62 @@ int main(int argc,char **argv){
     CHECK(reply&&!dj_get(reply,"action")&&!dj_bool(reply,"hasLyrics",1)&&!dj_num(reply,"coverRev",0));cJSON_Delete(reply);
     v=desk_music_snapshot(&d);CHECK(!dj_get(v,"levels")&&!dj_get(v,"kbps"));cJSON_Delete(v);
     d.orientation.applied=0;dj_set(d.settings,"theme",cJSON_CreateString("dark"));
-    cJSON_AddStringToObject(song,"source","Audius");cJSON_AddStringToObject(song,"audius","../path");
-    reply=desk_music_exchange(&d,song);CHECK(reply);cJSON_Delete(reply);CHECK(desk_render(&d,err));
-    CHECK(!find_id(d.frame,"actions","favorite"));
-    /* A public track is saved locally only on an explicit tap. */
-    dj_set(song,"audius",cJSON_CreateString("YZv07"));dj_set(song,"title",cJSON_CreateString("Lofi"));
-    dj_set(song,"artist",cJSON_CreateString("sorrydeath"));
-    reply=desk_music_exchange(&d,song);CHECK(reply);cJSON_Delete(reply);CHECK(desk_render(&d,err));
-    tap(&d,"favorite",.5);v=desk_music_snapshot(&d);CHECK(dj_bool(v,"saved",0));cJSON_Delete(v);
-    tap(&d,"online",.5);CHECK(!desk_music_remote(&d));CHECK(!desk_music_exchange(&d,song));cJSON_Delete(song);
-    v=desk_music_snapshot(&d);CHECK(dj_bool(v,"online",0)&&dj_num(v,"count",0)==1&&!strcmp(dj_str(v,"title",""),"Lofi"));cJSON_Delete(v);
-    CHECK(find_id(d.frame,"actions","song-0"));image(&d,out,"online");
-    tap(&d,"local",.5);v=desk_music_snapshot(&d);CHECK(!dj_bool(v,"online",1)&&!strcmp(dj_str(v,"title",""),"晨光"));cJSON_Delete(v);
-    desk_music_close(&d);CHECK(desk_render(&d,err));tap(&d,"online",.5);
-    CHECK(find_id(d.frame,"actions","song-0"));tap(&d,"song-0",.5);tap(&d,"unfavorite",.5);
-    CHECK(!find_id(d.frame,"actions","song-0"));CHECK(!find_id(d.frame,"actions","scan"));
-    desk_music_close(&d);CHECK(desk_render(&d,err));tap(&d,"online",.5);
-    v=desk_music_snapshot(&d);CHECK(dj_num(v,"count",-1)==0&&!*dj_str(v,"title",""));cJSON_Delete(v);
-    /* First online visit with no favorites: render a station, never autoplay.
-       Exercise late replies, malformed tracks and restarting with local saves. */
-    DeskMusicRadio radio={0};
-    CHECK(!desk_music_parse_radio(&radio,"not JSON"));
-    CHECK(desk_music_parse_radio(&radio,"{\"data\":["
-        "{\"id\":\"/unsafe\",\"title\":\"a\",\"is_streamable\":true,\"duration\":120},"
-        "{\"id\":\"test1\",\"title\":\"b\",\"is_streamable\":true,\"duration\":120,\"is_stream_gated\":true},"
-        "{\"id\":\"test2\",\"title\":\"c\",\"is_streamable\":true,\"duration\":3600},"
-        "{\"id\":\"test3\",\"title\":\"d\",\"is_streamable\":true,\"duration\":120,\"access\":{\"stream\":false}},"
-        "{\"id\":\"ab\",\"title\":\"海岸\",\"is_streamable\":true,\"duration\":123,\"user\":{\"name\":\"海风\"}},"
-        "{\"id\":\"ab\",\"title\":\"duplicate\",\"is_streamable\":true,\"duration\":90}]}" )==1);
-    CHECK(!strcmp(radio.rows[0].title,"海岸")&&radio.rows[0].ms==123000);
-    tap(&d,"radio-2",.5);CHECK(!desk_music_apply_radio(&d,1,&radio,NULL));
-    CHECK(!desk_music_apply_radio(&d,2,NULL,"电台加载失败"));CHECK(desk_render(&d,err));
-    tap(&d,"radio-retry",.5);CHECK(desk_music_apply_radio(&d,2,&radio,NULL));CHECK(desk_render(&d,err));
-    tap(&d,"radio-save",.5);tap(&d,"radio-0",.5);
-    v=desk_music_snapshot(&d);CHECK(dj_num(v,"count",0)==1&&dj_num(v,"durationMs",0)==123000);cJSON_Delete(v);
-    desk_music_close(&d);CHECK(desk_render(&d,err));tap(&d,"online",.5);
-    v=desk_music_snapshot(&d);CHECK(dj_num(v,"durationMs",0)==123000&&!strcmp(dj_str(v,"title",""),"海岸"));cJSON_Delete(v);
-    tap(&d,"unfavorite",.5);tap(&d,"radio-start",.5);
-    const char *catalog=getenv("DSC_TEST_RADIO_JSON");
-    if(catalog){
-        char *sample=desk_read(catalog,262144);CHECK(sample&&desk_music_parse_radio(&radio,sample)>0);free(sample);
-        printf("Station search: %d playable tracks\n",radio.count);
-    }
-    CHECK(desk_music_apply_radio(&d,1,&radio,NULL));CHECK(desk_render(&d,err));
-    v=desk_music_snapshot(&d);CHECK(!dj_bool(v,"playing",1)&&!dj_bool(v,"searching",1));cJSON_Delete(v);
-    image(&d,out,"radio");
-    d.orientation.applied=90;dj_set(d.settings,"theme",cJSON_CreateString("light"));CHECK(desk_render(&d,err));image(&d,out,"radio-portrait");
-    d.orientation.applied=0;dj_set(d.settings,"theme",cJSON_CreateString("dark"));CHECK(desk_render(&d,err));
-    tap(&d,"radio-3",.5);
-    for(int i=radio.count;i<8;i++){radio.rows[i]=radio.rows[0];snprintf(radio.rows[i].id,49,"page%d",i);}
-    radio.count=8;CHECK(desk_music_apply_radio(&d,3,&radio,NULL));CHECK(desk_render(&d,err));
-    tap(&d,"later",.5);tap(&d,"song-7",.5);tap(&d,"earlier",.5);
-    v=desk_music_snapshot(&d);CHECK(dj_num(v,"selected",0)==7&&dj_num(v,"page",1)==0);cJSON_Delete(v);
-    tap(&d,"radio-save",.5);tap(&d,"radio-save",.5);tap(&d,"radio-0",.5);
-    CHECK(!find_id(d.frame,"actions","song-0"));
+    cJSON_Delete(song);
+
+    /* System loopback works without a media session or transport controls. */
+    unsigned char packet[MUSIC_HEADER+MUSIC_AUDIO]={'D','R',1,0,1},levels[2][24];
+    CHECK(!desk_music_receive(&d,packet,MUSIC_HEADER));
+    cJSON *pc=dj_parse("{\"capture\":true,\"speakerAllowed\":false,\"outputTicket\":1}");
+    reply=desk_music_exchange(&d,pc);CHECK(reply&&desk_music_ready(&d)&&!dj_bool(reply,"speaker",1));cJSON_Delete(reply);
+    CHECK(desk_render(&d,err));image(&d,out,"music-system");
+    CHECK(!strcmp(dj_str(find_id(d.frame,"nodes","song"),"text",""),"电脑音频"));
+    CHECK(!find_id(d.frame,"actions","toggle")&&!find_id(d.frame,"actions","seek"));
+    tap(&d,"speaker",.5);reply=desk_music_exchange(&d,pc);
+    CHECK(reply&&dj_bool(reply,"speakerRequested",0)&&!dj_bool(reply,"speaker",1));cJSON_Delete(reply);
+    CHECK(!desk_music_receive(&d,packet,MUSIC_HEADER-1)&&!desk_music_receive(&d,packet,sizeof packet));
+    packet[2]=2;CHECK(!desk_music_receive(&d,packet,MUSIC_HEADER));packet[2]=1;
+    packet[3]=1;CHECK(!desk_music_receive(&d,packet,MUSIC_HEADER));packet[3]=0;
+    packet[7]=1;CHECK(!desk_music_receive(&d,packet,MUSIC_HEADER));packet[7]=0;
+    packet[8]=150;packet[55]=59;CHECK(desk_music_receive(&d,packet,MUSIC_HEADER));
+    CHECK(desk_music_levels(&d,levels)&&!memcmp(levels,packet+8,sizeof levels));
+    CHECK(desk_render(&d,err));before=desk_renderer_status(&d);
+    /* The next packet must reach the panel without calling desk_render. */
+    packet[8]=8;packet[32]=123;CHECK(desk_music_receive(&d,packet,MUSIC_HEADER));
+    desk_renderer_poll(&d);after=desk_renderer_status(&d);
+    CHECK(dj_num(after,"uiPresents",0)>dj_num(before,"uiPresents",0)&&!desk_renderer_animating(&d));
+    CHECK(dj_num(after,"fullFrames",0)==dj_num(before,"fullFrames",-1));
+    CHECK(dj_num(after,"partialFrames",0)==dj_num(before,"partialFrames",-1));
+    cJSON_Delete(before);cJSON_Delete(after);
+    dj_set(pc,"speakerAllowed",cJSON_CreateTrue());
+    reply=desk_music_exchange(&d,pc);CHECK(reply&&dj_bool(reply,"speaker",0)&&!dj_bool(reply,"speakerRequested",1));cJSON_Delete(reply);
+    CHECK(desk_render(&d,err));tap(&d,"speaker",.5);
+    reply=desk_music_exchange(&d,pc);CHECK(reply&&!dj_bool(reply,"speaker",1));cJSON_Delete(reply);
+    CHECK(desk_music_focus(&d,1));reply=desk_music_exchange(&d,pc);
+    CHECK(reply&&!dj_bool(reply,"speaker",1));cJSON_Delete(reply);
+    /* A computer output device change must not undo screen-side mute. */
+    dj_set(pc,"capture",cJSON_CreateFalse());reply=desk_music_exchange(&d,pc);
+    CHECK(reply&&!desk_music_ready(&d)&&!dj_bool(reply,"speaker",1)&&!desk_music_receive(&d,packet,MUSIC_HEADER));cJSON_Delete(reply);
+    dj_set(pc,"capture",cJSON_CreateTrue());reply=desk_music_exchange(&d,pc);
+    CHECK(reply&&desk_music_ready(&d)&&!dj_bool(reply,"speaker",1));cJSON_Delete(reply);
+    packet[3]=1;packet[32]=71;CHECK(desk_music_receive(&d,packet,sizeof packet));
+    CHECK(desk_music_levels(&d,levels)&&levels[1][0]==71);
+    tap(&d,"speaker",.5);reply=desk_music_exchange(&d,pc);CHECK(reply&&dj_bool(reply,"speaker",0));cJSON_Delete(reply);
+    CHECK(desk_music_receive(&d,packet,sizeof packet));
+    dj_set(pc,"outputTicket",cJSON_CreateNumber(2));reply=desk_music_exchange(&d,pc);CHECK(reply);cJSON_Delete(reply);
+    CHECK(!desk_music_receive(&d,packet,sizeof packet));packet[4]=2;
+    d.settings_ui=1;CHECK(!desk_music_ready(&d)&&!desk_music_receive(&d,packet,sizeof packet));d.settings_ui=0;
+    CHECK(desk_music_receive(&d,packet,sizeof packet));
+    d.focused=0;CHECK(desk_render(&d,err)&&desk_music_ready(&d));
+    before=desk_renderer_status(&d);
+    packet[3]=0;packet[8]=255;CHECK(desk_music_receive(&d,packet,MUSIC_HEADER));
+    desk_renderer_poll(&d);after=desk_renderer_status(&d);
+    CHECK(dj_num(after,"uiPresents",0)>dj_num(before,"uiPresents",0));
+    cJSON_Delete(before);cJSON_Delete(after);
+    d.focused=1;CHECK(desk_render(&d,err));
+    d.display.standby=1;CHECK(!desk_music_ready(&d)&&!desk_music_receive(&d,packet,MUSIC_HEADER));
+    desk_renderer_poll(&d);d.display.standby=0;
+    tap(&d,"local",.5);CHECK(!desk_music_ready(&d)&&!desk_music_receive(&d,packet,MUSIC_HEADER));
+    cJSON_Delete(pc);desk_music_close(&d);CHECK(desk_render(&d,err)&&desk_music_remote(&d)&&!desk_music_ready(&d));
     desk_close(&d);
     /* Optional extra audio fixtures: check length, non-silent stereo output and seek. */
     for(int i=5;i<argc;i++){
@@ -164,5 +178,5 @@ int main(int argc,char **argv){
         CHECK(peak>5);printf("%s duration=%u ms, peak=%d\n",argv[i],length,peak);
         music_decoder_close(dec);fclose(f);
     }
-    puts("music playback, LRC, touch, preview and transport OK");return 0;
+    puts("music playback, LRC, touch, preview, transport, spectrum and speaker controls OK");return 0;
 }

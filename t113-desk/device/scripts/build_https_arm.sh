@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build only inside an isolated task directory; the Tina SDK is read-only input.
 set -euo pipefail
-task_root=${1:-/home/guapi/Desktop/T113S3/t113-desk-build/https}
+task_root=${1:-$HOME/T113S3/t113-desk-build/https}
 task_root=$(realpath -m "$task_root")
 case "$task_root" in
-  /home/guapi/Desktop/T113S3/t113-desk-build/https) ;;
+  "$HOME/T113S3/t113-desk-build/https") ;;
   *) echo 'Unexpected HTTPS build directory' >&2; exit 2 ;;
 esac
-task_sdk=${TINA_SDK:-/home/guapi/Desktop/T113S3/Tina-Linux}
+task_sdk=${TINA_SDK:-$HOME/T113S3/Tina-Linux}
 task_tc="$task_sdk/prebuilt/gcc/linux-x86/arm/toolchain-sunxi-musl/toolchain/bin"
 task_prefix="$task_tc/arm-openwrt-linux-muslgnueabi"
 export STAGING_DIR="$task_sdk/out/t113-100ask/staging_dir"

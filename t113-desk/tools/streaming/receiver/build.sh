@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-sdk=${TINA_SDK:-/home/guapi/Desktop/T113S3/Tina-Linux}
+sdk=${TINA_SDK:-$HOME/T113S3/Tina-Linux}
 tc="$sdk/prebuilt/gcc/linux-x86/arm/toolchain-sunxi-musl/toolchain/bin/arm-openwrt-linux-muslgnueabi"
 export STAGING_DIR="$sdk/out/t113-100ask/staging_dir"
 usr="$STAGING_DIR/target/usr"

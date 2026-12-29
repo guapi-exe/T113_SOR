@@ -5,6 +5,16 @@
 enum { VIDEO_W=1440, VIDEO_H=1080, VIDEO_PROOF_W=32, VIDEO_PROOF_H=24 };
 #ifdef DSC_PHONE_VIDEO
 int video_hevc_available(void);
+#include "../../../device/include/wfd_projection.h"
+/* Check live memory after closing the previous decoder and parking the UI.
+ * Fits returns 1 on success; setters return 0 on success. */
+int video_wfd_fits(unsigned w,unsigned h,int refs);
+int video_mobile_fits(unsigned w,unsigned h,int refs);
+int video_set_wfd_mode(unsigned w,unsigned h);
+int video_set_mobile_mode(unsigned w,unsigned h,int use_hevc);
+int video_wfd_projection(DscWfdProjection *out);
+int video_phone_view(void);
+int video_cycle_view(void);
 #endif
 void video_set_hevc(int enabled);
 void video_set_mode(unsigned profile,int fbfd,int wide);
@@ -23,6 +33,10 @@ int video_rotation_backend(void);
 void video_close(void);
 int video_proof(uint8_t *grid,size_t capacity,uint32_t *sequence);
 int video_visible(void);
+#ifndef DSC_PHONE_VIDEO
+int video_direct_visible(void);
+void video_direct_retired(void);
+#endif
 uint32_t video_sequence(void);
 uint32_t video_crc(void);
 int video_shared_domain(void);

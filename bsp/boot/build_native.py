@@ -14,8 +14,8 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
-base = Path('/home/guapi/Desktop/T113S3/build-cache/ipad4-display')
-sdk = Path('/home/guapi/Desktop/T113S3/Tina-Linux')
+base = Path(os.environ.get('DSC_DISPLAY_CACHE', Path.home() / 'T113S3/build-cache/ipad4-display'))
+sdk = Path(os.environ.get('TINA_SDK', Path.home() / 'T113S3/Tina-Linux'))
 tested = base / 'lvgl-live/optimization'
 work = base / 'side-screen'
 out = work / 'boot'

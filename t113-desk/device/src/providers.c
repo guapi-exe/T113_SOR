@@ -10,6 +10,7 @@
 #include <unistd.h>
 #ifdef __linux__
 #include "lcd_watch.h"
+#include "wifi_name.h"
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
@@ -34,7 +35,7 @@ typedef struct Providers {
     unsigned memory_count,temperature_count;
 #ifdef __linux__
     int wifi_socket,wifi_query;uint64_t wifi_next,wifi_sent;
-    LcdWatch lcd;int lcd_recovered;
+    LcdWatch lcd;int lcd_recovered,lcd_verifying;
 #endif
 #ifdef DESK_WITH_CURL
     CURLM *multi;CURL *easy;char *response;size_t response_size;char symbol[24];
@@ -152,8 +153,14 @@ static void wifi_poll(Desk *d,Providers *p,uint64_t now){
                 dj_set(sys,"wifiRssiDbm",rssi<0&&rssi>=-127?cJSON_CreateNumber(rssi):cJSON_CreateNull());
                 dj_set(sys,"wifiFrequencyMhz",freq>=2400&&freq<=7125?cJSON_CreateNumber(freq):cJSON_CreateNull());
             }else{
-                char ssid[129]="";char *field=strstr(reply,"\nssid=");if(field)field+=6;else if(!strncmp(reply,"ssid=",5))field=reply+5;
-                if(field&&strstr(reply,"wpa_state=COMPLETED")){size_t len=strcspn(field,"\r\n");if(len&&len<sizeof(ssid)){memcpy(ssid,field,len);ssid[len]=0;}}
+                char ssid[33]={0},ip[16]={0},*save=NULL;int linked=0;
+                for(char *s=strtok_r(reply,"\r\n",&save);s;s=strtok_r(NULL,"\r\n",&save)){
+                    if(!strcmp(s,"wpa_state=COMPLETED"))linked=1;
+                    else if(!strncmp(s,"ssid=",5)&&!wifi_name(ssid,s+5))ssid[0]=0;
+                    else if(!strncmp(s,"ip_address=",11)&&strlen(s+11)<sizeof ip)strcpy(ip,s+11);
+                }
+                if(!linked)ssid[0]=0;
+                desk_lan_observe(&d->lan,ssid,ip);
                 dj_set(sys,"networkName",*ssid?cJSON_CreateString(ssid):cJSON_CreateNull());
             }
             p->wifi_sent=0;p->wifi_query=!p->wifi_query;
@@ -161,11 +168,12 @@ static void wifi_poll(Desk *d,Providers *p,uint64_t now){
         if((p->wifi_sent&&now-p->wifi_sent>1200)||(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK)){
             close(p->wifi_socket-1);p->wifi_socket=0;p->wifi_sent=0;
             dj_set(sys,"wifiRssiDbm",cJSON_CreateNull());dj_set(sys,"wifiFrequencyMhz",cJSON_CreateNull());
+            desk_lan_reset(&d->lan);
             dj_set(sys,"networkName",cJSON_CreateNull());
         }
     }
     if(now<p->wifi_next||p->wifi_sent)return;
-    p->wifi_next=now+3000;
+    p->wifi_next=now+(p->wifi_query?3000:(!*d->lan.address?600:3000));
     if(!p->wifi_socket)for(size_t i=0;i<sizeof(paths)/sizeof(paths[0]);i++){
         struct sockaddr_un addr;int fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
         if(fd<0)break;
@@ -187,10 +195,16 @@ static void sample_lcd(Desk *d,Providers *p,cJSON *sys,const char *lcd){
     LcdAction attempt=lcd_watch_tick(&p->lcd,s,now,valid,eligible,eligible&&panel_idle(d,now),&total,&bad);
     if(p->lcd.bad==2&&!dj_bool(sys,"lcdOutputFault",0))
         fprintf(stderr,"LCD output errors at %llu ms: %u of %u IRQs\n",(unsigned long long)now,bad,total);
+    if(p->lcd_verifying){
+        /* The first sample after a modeset is a fresh counter baseline. */
+        if(!eligible||!valid||bad)p->lcd_verifying=0;
+        else if(total>=30&&total<=120&&!--p->lcd_verifying)p->lcd_recovered=1;
+    }
     if(attempt){
         fprintf(stderr,"LCD %s fault at %llu ms: err=%u irq=%llu affected=%u\n",
             attempt==LCD_INTERMITTENT?"intermittent":"sustained",(unsigned long long)now,s.err,s.irq,p->lcd.affected);
-        p->lcd_recovered=panel_restore(d);
+        p->lcd_recovered=0;
+        p->lcd_verifying=panel_restore(d,attempt)?5:0;
     }
     dj_set(sys,"lcdIrqDelta",total?cJSON_CreateNumber(total):cJSON_CreateNull());
     dj_set(sys,"lcdErrorDelta",total?cJSON_CreateNumber(bad):cJSON_CreateNull());
@@ -198,7 +212,7 @@ static void sample_lcd(Desk *d,Providers *p,cJSON *sys,const char *lcd){
     dj_set(sys,"lcdIntermittent",cJSON_CreateBool(p->lcd.intermittent));
     dj_set(sys,"lcdOutputFault",cJSON_CreateBool(p->lcd.bad>=2||p->lcd.intermittent));
     dj_set(sys,"lcdRecoveryAttempts",cJSON_CreateNumber(p->lcd.attempts));
-    dj_set(sys,"lcdLastRecoveryOk",p->lcd.attempts?cJSON_CreateBool(p->lcd_recovered):cJSON_CreateNull());
+    dj_set(sys,"lcdLastRecoveryOk",p->lcd.attempts&&!p->lcd_verifying?cJSON_CreateBool(p->lcd_recovered):cJSON_CreateNull());
 }
 static void update_device_details(Desk *d,Providers *p,cJSON *sys){
     char *text=read_attribute("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",128);double n=0;
@@ -238,11 +252,13 @@ static void update_system(Desk *d,Providers *p){
     if(associated&&sock>=0&&ioctl(sock,SIOCGIFADDR,&wifi)==0&&inet_ntop(AF_INET,&((struct sockaddr_in *)&wifi.ifr_addr)->sin_addr,address,sizeof(address))){
         dj_set(system,"ipAddress",cJSON_CreateString(address));dj_set(system,"connectionType",cJSON_CreateString("wifi"));
     }else{
+        desk_lan_reset(&d->lan);
         snprintf(wifi.ifr_name,sizeof(wifi.ifr_name),"eth0");
         if(sock>=0&&ioctl(sock,SIOCGIFADDR,&wifi)==0&&inet_ntop(AF_INET,&((struct sockaddr_in *)&wifi.ifr_addr)->sin_addr,address,sizeof(address))){dj_set(system,"ipAddress",cJSON_CreateString(address));dj_set(system,"connectionType",cJSON_CreateString("ethernet"));}
         else{dj_set(system,"ipAddress",cJSON_CreateNull());dj_set(system,"connectionType",cJSON_CreateString("unknown"));}
     }
     if(sock>=0)close(sock);
+    dj_set(system,"desktopLanConnected",cJSON_CreateBool(desk_lan_recent(&d->lan,dj_str(system,"ipAddress",""),desk_millis())));
     update_device_details(d,p,system);
 #endif
 #ifdef _WIN32

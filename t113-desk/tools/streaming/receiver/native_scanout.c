@@ -1,6 +1,7 @@
 /* Explicit V1 fb0 template: never recover its address from a potentially empty
  * V1/V2 layer cache and never request a framebuffer DMA-BUF export. */
 #include "native_scanout.h"
+#include "monitor.h"
 #include <stdbool.h>
 #include <stdint.h>
 typedef uint32_t u32;
@@ -49,7 +50,7 @@ int native_scanout_present(int fb,unsigned yoffset){
     if(disp<0||yoffset>original.yres_virtual-original.yres)return failure(1);
     expected=template;expected.info.fb.crop.y=(int64_t)yoffset<<32;
     /* Populate the full V1 layer before the BSP's pan reads it and caches it. */
-    if(command(DISP_LAYER_SET_CONFIG,&expected)<0)return failure(2);
+    if(cursor_present_native(disp,&expected)<0)return failure(2);
     restores++;
     if(native_scanout_validate()<0)return -1;
     pan.yoffset=yoffset;
@@ -69,9 +70,27 @@ int native_scanout_rgb888(uintptr_t iova){
     expected.info.fb.crop.x=expected.info.fb.crop.y=0;
     expected.info.fb.size[0]=(struct disp_rectsz){width,height};
     expected.info.fb.size[1]=expected.info.fb.size[2]=(struct disp_rectsz){0,0};
-    if(command(DISP_LAYER_SET_CONFIG,&expected)<0)return failure(2);
+    if(cursor_present_native(disp,&expected)<0)return failure(2);
     restores++;
     return native_scanout_validate();
+}
+/* The DE reads the union of visible UI rectangles. If VI and full-size
+ * RGB are enabled on separate commits, one refresh can fetch both surfaces
+ * and the next can shrink UI down to the HUD. Swap them in one V1 batch.
+ * The optional transparent bounds layer must NEVER be active over fb0. */
+int native_scanout_to_video(int fd,const struct disp_layer_config *video,
+                            const struct disp_layer_config *bounds){
+    if(disp<0||!valid||!expected.enable||!video||!video->enable||
+       video->channel||video->layer_id)return failure(8);
+    struct disp_layer_config layers[3]={*video,expected};
+    layers[1].enable=0;
+    if(bounds)layers[2]=*bounds;
+    unsigned long args[4]={0,(unsigned long)layers,bounds?3:2,0};
+    if(ioctl(fd,DISP_LAYER_SET_CONFIG,args)<0)return failure(8);
+    /* The batch landed. The caller must record ownership of its overlay
+     * before validating fb0: a failed GET does not roll back this SET. */
+    expected.enable=0;
+    return 0;
 }
 int native_scanout_hide(void){
     if(disp<0)return failure(1);

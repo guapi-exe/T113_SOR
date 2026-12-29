@@ -36,7 +36,7 @@ class FactoryCardTests(unittest.TestCase):
         builder = load_builder()
         builder.add_factory_cards(PROJECT)
         expected = {f'cards/{name}/{part}' for name in CARDS for part in ('manifest.json', 'card.lua')}
-        expected.update(f'cards/music/radio-{i}.jpg' for i in (1, 2, 3))
+        self.assertFalse(any(rel.endswith('.jpg') for rel in builder.new))
         self.assertEqual(set(builder.new), {'opt/dsc/factory/' + rel for rel in expected})
         builder.seed('factory')
         index, mode = builder.new['opt/dsc/factory.files']
@@ -52,7 +52,7 @@ class FactoryCardTests(unittest.TestCase):
         read = Path.read_bytes
         for path, data in [('clock/manifest.json', (PROJECT / 'cards/calendar/manifest.json').read_bytes()),
                            ('servers/card.lua', b''), ('printers/card.lua', b'x' * 131073),
-                           ('music/radio-2.jpg', b'not a jpeg')]:
+                           ('music/manifest.json', b'{}')]:
             builder = load_builder()
             def replacement(file):
                 return data if file == PROJECT / 'cards' / path else read(file)
@@ -100,7 +100,8 @@ class FactoryReadbackTests(unittest.TestCase):
     def test_readback_rejects_bad_payloads(self):
         index = self.files['opt/dsc/factory.files'][0]
         for path, data in [('factory/cards/pocket/card.lua', (b'obsolete', 0o644)),
-                           ('factory/cards/music/radio-1.jpg', None),
+                           ('factory/cards/music/card.lua', None),
+                           ('factory/cards/music/radio-1.jpg', (b'obsolete', 0o644)),
                            ('factory/cards/system/card.lua', (b'old script', 0o644)),
                            ('factory.files', (index + index, 0o600)),
                            ('bin/dsc-ssh', (self.artifacts['bin/dsc-ssh'][0], 0o644)),

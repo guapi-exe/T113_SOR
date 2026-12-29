@@ -20,7 +20,10 @@ static int cast_owner(const Desk *d,const Client *c){
     return !diff&&(!d->cast_usb_only||cast_usb_peer(d,c));
 }
 static int cast_ready(Desk *d){
-    return !d->display.standby&&!d->tv&&d->home.enabled&&d->renderer&&!d->renderer_suspended&&
+    int ready=d->renderer&&!d->renderer_suspended;
+    /* The current video owner alone may keep streaming on a parked UI. */
+    if(d->cast_avc&&d->cast_sequence&&d->tv_backend&&!d->tv)ready=1;
+    return !d->display.standby&&desk_tv_idle(d)&&d->home.enabled&&ready&&
         !strcmp(dj_str(d->settings,"mode","cards"),"cards")&&!d->clock_notice_visible&&
         !d->pocket&&!d->screen_terminal&&!d->settings_ui&&!d->printer_editor;
 }
@@ -29,6 +32,12 @@ static int cast_allowed(Desk *d){
 }
 #ifdef DSC_PHONE_VIDEO
 #include "mobile_avc.inc"
+static void cast_video_limits(cJSON *dst){
+    cJSON_AddNumberToObject(dst,"videoMaxLongEdge",2048);
+    cJSON_AddNumberToObject(dst,"videoMaxPixels",2048*1536);
+    /* Max area for a 60 Hz attempt; the ACK loop may still reduce load. */
+    cJSON_AddNumberToObject(dst,"videoFastPixels",2048*1024);
+}
 #endif
 #include "mobile_touch.inc"
 static void cast_route(Desk *d,Client *c){
@@ -41,7 +50,7 @@ static void cast_route(Desk *d,Client *c){
     if(!strncmp(c->path,"/v1/cast/usb/",13)){
         if(!cast_usb_peer(d,c)){error_response(c,403,"USB required");return;}
         if(strcmp(c->method,"POST")||!c->json_body||length>512){error_response(c,400,"Expected small JSON request");return;}
-        if(!cast_ready(d)||d->headless||*d->cast_session){error_response(c,409,"Return to cards mode first");return;}
+        if(!cast_ready(d)||d->tv||d->headless||*d->cast_session){error_response(c,409,"Return to cards mode first");return;}
         cJSON *body=dj_parse(c->input+c->header);
         if(!cJSON_IsObject(body)){cJSON_Delete(body);error_response(c,400,"Expected object");return;}
         int status=200;
@@ -61,6 +70,7 @@ static void cast_route(Desk *d,Client *c){
             desk_renderer_interrupt(d);
         }
         if(!desk_cast_picture(d,(const unsigned char *)c->input+c->header,length)){error_response(c,400,"Invalid frame");return;}
+        if(!d->cast_sequence)desk_providers_pause(d);
         /* Keep the last bounded compressed frame for a gravity change while
          * the phone is idle. No permanent decoded canvas. */
         unsigned char *saved=realloc(d->cast_jpeg,length);
@@ -84,12 +94,20 @@ static void cast_route(Desk *d,Client *c){
             int touch=dj_bool(options,"touch",0);cJSON_Delete(options);
             if(touch&&!key){error_response(c,403,"Pair for touch first");return;}
             if(touch&&!desk_touch_connected(d)){error_response(c,409,"No touchscreen");return;}
-            if(!cast_allowed(d)||!desk_cast_begin(d)){error_response(c,409,"Display busy");return;}
+            if(!cast_allowed(d)){error_response(c,409,"Display busy");return;}
+            /* Only a paired start may take over a completely idle receiver.
+             * End discovery and invalidate its QR key before issuing a grant. */
+            if(d->tv){
+                char ignored[DESK_ERR];desk_tv_close(d);
+                if(!d->tv)desk_render(d,ignored);
+            }
+            if(!desk_cast_begin(d)){error_response(c,409,"Display busy");return;}
             if(touch)memcpy(d->cast_touch.key,key,65);
             cJSON *r=cJSON_CreateObject();cJSON_AddStringToObject(r,"session",d->cast_session);
             cJSON_AddBoolToObject(r,"touch",touch);
 #ifdef DSC_PHONE_VIDEO
             if(!d->headless){
+                cast_video_limits(r);
                 cJSON_AddBoolToObject(r,"h264",1);
                 cJSON_AddBoolToObject(r,"h265",video_hevc_available());
             }
@@ -98,23 +116,37 @@ static void cast_route(Desk *d,Client *c){
         }else if(strcmp(c->method,"GET")||strcmp(c->path,"/v1/cast")){error_response(c,404,"Unknown cast operation");return;}
     }
     cJSON *v=cJSON_CreateObject();
-    cJSON_AddBoolToObject(v,"active",d->cast_sequence!=0);
+    int presented=d->cast_sequence!=0&&(!d->cast_avc||d->cast_touch.viewport.source_w>0);
+    cJSON_AddBoolToObject(v,"active",presented);
+    if(*d->cast_session)cJSON_AddBoolToObject(v,"usbOnly",d->cast_usb_only);
+    cJSON_AddBoolToObject(v,"menuOpen",d->cast_sequence&&d->cast_menu.rows);
+    cJSON_AddBoolToObject(v,"mediaBusy",d->tv&&!desk_tv_idle(d));
     cJSON_AddNumberToObject(v,"touchVersion",1);
     cJSON_AddBoolToObject(v,"touchAvailable",desk_touch_connected(d));
-    cJSON_AddBoolToObject(v,"touchActive",d->cast_touch.connected&&d->cast_sequence);
+    cJSON_AddBoolToObject(v,"touchActive",d->cast_touch.connected&&presented);
     if(!strncmp(c->auth,"Bearer ",7)){
         const char *mine=desk_cast_touch_key(c->auth+7);
         cJSON_AddBoolToObject(v,"touchPaired",mine!=NULL);
         cJSON_AddBoolToObject(v,"touchOther",*d->cast_touch.key&&(!mine||memcmp(mine,d->cast_touch.key,64)));
     }
-    cJSON_AddBoolToObject(v,"pending",*d->cast_session&&!d->cast_sequence);
+    cJSON_AddBoolToObject(v,"pending",*d->cast_session&&!presented);
     cJSON_AddNumberToObject(v,"sequence",d->cast_sequence);
     if(d->cast_sequence)cJSON_AddNumberToObject(v,"displayDegrees",d->cast_angle);
     cJSON_AddBoolToObject(v,"available",cast_allowed(d)&&!*d->cast_session);
 #ifdef DSC_PHONE_VIDEO
     cJSON_AddBoolToObject(v,"h264",!d->headless);
     cJSON_AddBoolToObject(v,"h265",!d->headless&&video_hevc_available());
+    if(!d->headless)cast_video_limits(v);
     if(d->cast_avc){
+        cJSON_AddNumberToObject(v,"videoWidth",d->cast_touch.viewport.source_w);
+        cJSON_AddNumberToObject(v,"videoHeight",d->cast_touch.viewport.source_h);
+        const DscWfdProjection *p=&d->cast_touch.viewport.shown;
+        cJSON_AddNumberToObject(v,"activeWidth",p->width-2*p->trim);
+        cJSON_AddNumberToObject(v,"activeHeight",p->height-2*p->trim_y);
+        cJSON_AddNumberToObject(v,"windowWidth",p->w);
+        cJSON_AddNumberToObject(v,"windowHeight",p->h);
+        cJSON_AddNumberToObject(v,"viewMode",video_phone_view());
+        cJSON_AddBoolToObject(v,"desktopParked",d->tv_backend!=NULL);
         cJSON_AddNumberToObject(v,"presented",d->cast_presented);
         cJSON_AddNumberToObject(v,"recoveries",d->cast_recoveries);
         cJSON_AddNumberToObject(v,"rotationBackend",video_rotation_backend());

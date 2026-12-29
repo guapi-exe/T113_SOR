@@ -4,6 +4,8 @@
 void *desk_g2d_open(int width,int height,uint16_t **screen,int defer,char *error);
 int desk_g2d_activate(void *backend,int active);
 int desk_g2d_phone(void *backend,int hold);
+struct Desk;
+int desk_g2d_cast_menu(void *backend,const struct Desk *desk);
 int desk_g2d_tv(void *backend,int compact);
 int desk_g2d_tv_park(void *backend,int park,uint16_t **pixels);
 int desk_g2d_background_suppressed(void *backend);

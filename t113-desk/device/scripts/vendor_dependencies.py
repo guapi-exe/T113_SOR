@@ -2,6 +2,7 @@
 from pathlib import Path, PurePosixPath
 import hashlib
 import io
+import os
 import json
 import re
 import tarfile
@@ -9,7 +10,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "vendor"
-SOURCE = Path("E:/VMware/T113S3-build/source-downloads/package-7f4072cfded9.tar.gz")
+SOURCE = Path(os.environ.get("DSC_TINA_BASE", Path.home() / "T113S3-build")) / "source-downloads/package-7f4072cfded9.tar.gz"
 LUA_URL = "https://www.lua.org/ftp/lua-5.4.9.tar.gz"
 LUA_SHA256 = "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
 FREETYPE_FILE = "lvgl/src/extra/libs/freetype/lv_freetype.c"

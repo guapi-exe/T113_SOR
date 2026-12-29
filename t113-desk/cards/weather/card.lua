@@ -72,6 +72,7 @@ local function num(x,u)
 end
 local function dec(x,u) return x and string.format("%.1f",x)..(u or "") or "—" end
 local function deg(x) return num(x,"°") end
+local function tempEm(x) return x and (utf8.len(num(x))*.61+.55) or 1.1 end
 local function trim(s,n)
     if not s then return "—" end
     local i=utf8.offset(s,n+1);if i and i<=#s then return s:sub(1,i-1).."…" end
@@ -135,12 +136,13 @@ local function canvas(ctx,W,H,small)
     function d.sky(id,x,y,size,v)
         local _,key,col=conditions(v.code,v.day)
         if not key then return end
-        if key=="sun" then d.box(id,x+size*.14,y+size*.14,size*.72,size*.72,p.gold,size*.36)
-        else d.icon(id,x,y,size,key,p[col]) end
+        d.icon(id,x,y,size,key,p[col])
     end
     function d.art(id,x,y,w,h,v)
-        if v.site and v.site.lat>35.5 and v.site.lat<37.1 and v.site.lon>119.5 and v.site.lon<121.2 and v.day==1 and v.code and v.code<=1 then
-            d.add(id,"icon",x,y,w,h,p.fg,{icon="wx-coast"})
+        if v.site and v.site.lat and v.site.lon and v.site.lat>35.5 and v.site.lat<37.1 and v.site.lon>119.5 and v.site.lon<121.2 and v.day==1 and v.code and v.code<=1 then
+            -- The device scales this bitmap by width only (464 x 179).
+            local width=math.min(w,h*sy/sx*464/179)
+            d.add(id,"icon",x+(w-width)/2,y,width,h,p.fg,{icon="wx-coast"})
         else local side=math.min(w,h)*.83;d.sky(id,x+(w-side)/2,y+(h-side)/2,side,v) end
     end
     function d.action(id,x,y,w,h,label,_,nav)
@@ -151,7 +153,9 @@ local function canvas(ctx,W,H,small)
     end
     function d.btn(id,x,y,w,h,t,selected)
         if selected~=nil then d.box(id.."-bg",x,y,w,h,selected and p.sel or p.soft,10) end
-        d.text(id.."-txt",x,y+(h-22)/2,w,26,t,17,selected==false and p.sub or p.fg,"center");d.action(id,x,y,w,h,t)
+        local line=26*z/sy
+        d.text(id.."-txt",x,y+(h-line)/2,w,line,t,17,selected==false and p.sub or p.fg,"center")
+        d.action(id,x,y,w,h,t)
     end
     function d.finish()
         if not small then
@@ -186,160 +190,112 @@ local function stamp(wx)
     if not v then return "选择城市" end
     return (wx.stale and "上次 "..v.time:sub(6,10).." " or "")..v.time:sub(12,16)..(wx.stale and "" or " 更新")
 end
-local function large_preview(ctx,wx)
-    local v=wx.data;local pSize=956;local d=canvas(ctx,pSize,504,true);local p=d.p;local today=v.today or v.days[v.index+1]
-    d.icon("pin",36,28,23,"map-pin",p.sub)
-    d.text("city",71,23,602,42,trim(v.site.city,19),25)
-    d.text("stamp",652,27,266,34,stamp(wx),19,p.sub,"right")
-    local w=math.min(240,103+64*(#num(v.temp)-1))
-    d.text("temperature",33,73,w+45,140,deg(v.temp),w>170 and 95 or 116)
-    local x=57+w
-    d.text("condition",x,95,207,48,conditions(v.code),31)
-    d.text("feels",x,154,194,38,"体感 "..deg(v.feels),22,p.sub)
-    d.icon("up",39,218,22,"arrow-up",p.sub);d.text("high",68,214,77,36,deg(today.hi),22)
-    d.icon("down",143,218,22,"arrow-down",p.sub);d.text("low",171,214,94,36,deg(today.lo),22)
-    d.art("sky",468,32,454,208,v)
-    local entries={{"wind",wind(v.direction),cnWind(v.wind)},{"droplet","湿度",num(v.humidity,"%")},{"umbrella","降水概率",num(v.hours[1].pop,"%")},{"waves","US AQI",num(v.aqi)}}
-    for i,row in ipairs(entries) do local left=39+226*(i-1)
-        d.icon("metric-i"..i,left,284,21,row[1],p.sub);d.text("metric-k"..i,left+30,279,97,34,row[2],19,p.sub)
-        d.text("metric-v"..i,left+109,275,84,39,row[3],23,p.fg,"right")
-    end
-    d.box("rule",36,335,884,1,p.line)
-    for i=1,7 do local h=v.hours[i];local cx=89+(i-1)*129.5
-        d.text("hour"..i,cx-55,359,110,30,i==1 and "现在" or h.time,19,p.sub,"center")
-        d.sky("sky"..i,cx-19,399,38,i==1 and v or h)
-        d.text("value"..i,cx-55,446,110,35,deg(i==1 and v.temp or h.temp),22,p.fg,"center")
-    end
-    return d.finish()
-end
--- Full portrait preview uses only the compact weather snapshot.
-local function full_portrait(ctx,wx)
-    local d=canvas(ctx,956,1101,true);local p=d.p;local v=wx.data
-    if not v then
-        d.icon("cloud",411,345,134,"cloud-sun",p.amber)
-        d.text("empty",48,523,860,66,wx.pending==3 and "正在更新天气" or "选择天气城市",42,p.fg,"center")
-        d.text("hint",48,605,860,102,wx.notice or "点开卡片手动选城或通过网络定位",25,p.sub,"center")
-        return d.finish()
-    end
-    local today=v.today or v.days[v.index+1]
-    d.text("city",48,39,548,58,trim(v.site.city,14),34)
-    d.text("stamp",595,45,312,46,stamp(wx),23,p.sub,"right")
-    d.text("temperature",43,116,481,158,deg(v.temp),#num(v.temp)>2 and 106 or 131)
-    d.text("condition",49,281,481,49,conditions(v.code).."   体感 "..deg(v.feels),31)
-    d.text("high-low",49,345,481,48,"最高 "..deg(today.hi).."   最低 "..deg(today.lo),25,p.sub)
-    d.art("sky",462,121,447,236,v)
-    d.box("metric-rule",48,430,860,1,p.line)
-    local entries={{wind(v.direction),cnWind(v.wind)},{"湿度",num(v.humidity,"%")},{"US AQI",num(v.aqi)}}
-    for i,row in ipairs(entries) do
-        local x=43+(i-1)*293
-        d.text("metric-k"..i,x,459,284,38,row[1],22,p.sub,"center")
-        d.text("metric-v"..i,x,503,284,55,row[2],32,p.fg,"center")
-    end
-    d.box("rule",48,591,860,1,p.line)
-    d.text("hourly",48,621,820,45,"逐时预报",26)
-    d.text("rain-title",48,946,840,34,"降水概率",21,p.sub)
-    local temperatures={}
-    for i=1,7 do
-        local h=v.hours[i] or {};local cx=101+(i-1)*125.5
-        local item=i==1 and v or h
-        temperatures[i]=item.temp
-        d.text("hour"..i,cx-58,684,116,36,i==1 and "现在" or h.time,21,p.sub,"center")
-        d.sky("sky"..i,cx-21,737,42,item)
-        d.text("value"..i,cx-58,794,116,40,deg(item.temp),25,p.fg,"center")
-        d.text("pop"..i,cx-58,994,116,46,num(h.pop,"%"),24,h.pop and h.pop>=40 and p.blue or p.fg,"center")
-    end
-    d.curve("hour-curve",101,859,753,56,temperatures,7,p.blue,false)
-    return d.finish()
-end
-local function adaptive_weather(ctx,wx)
-    local d=DSC.canvas(ctx);local p=ctx.theme=="light" and light or dark
-    local w,h,v=d.w,d.h,wx.data
-    local feels,windOn,hourly=DSC.field(ctx,1),DSC.field(ctx,2),DSC.field(ctx,3)
-    local showRain=DSC.field(ctx,4)
-    local function sky(id,x,y,size,item)
-        local _,key,col=conditions(item.code,item.day)
-        if key=="sun" then d.box(id,x+size*.14,y+size*.14,size*.72,size*.72,p.gold,size*.36)
-        elseif key then d.icon(id,x,y,size,key,p[col]) end
-    end
-    d.head("map-pin",v and v.site.city or "天气",d.caption(stamp(wx)))
-    if not v then
-        d.icon("cloud",w-108,h*.5-20,78,"cloud-sun",p.gold)
-        d.txt("empty",20,h*.5-24,w-145,40,wx.pending==3 and "正在更新天气" or "选择天气城市",26)
-        d.txt("hint",20,h*.5+24,w-142,30,wx.notice or "打开详情选择城市或定位",16,p.sub)
-        return d.scene
-    end
-    local days=v.days or {};local today=v.today or days[(v.index or 0)+1] or {}
-    local n=hourly and math.min(#(v.hours or {}),d.low and 4 or 7) or 0
-    local split=d.wide and n>0;local width=split and w*.44 or w
-    local list=n>0 and h>=416 and not d.low
-    local base=list and 182 or (n==0 or split) and h-18 or h-99
-    local y=math.max(46,math.floor((base+42-95)/2))
-    d.txt("temperature",19,y,142,72,deg(v.temp),53)
-    d.txt("condition",166,y+7,143,29,conditions(v.code),20)
-    d.txt("feels",166,y+36,166,30,feels and "体感 "..deg(v.feels) or deg(today.hi).." / "..deg(today.lo),16,p.sub)
-    sky("current-icon",width-108,y-4,76,v)
-    if not d.low then
-        local line=windOn and "湿度 "..num(v.humidity,"%").."    "..wind(v.direction).."  "..cnWind(v.wind) or ""
-        if showRain and d.high and v.hours and v.hours[1] then line=line..(windOn and "    " or "").."降水 "..num(v.hours[1].pop,"%") end
-        if line~="" then d.txt("wind",21,y+70,width-40,27,line,16,p.sub) end
-    end
-    if list then
-        local room=math.min(n,math.floor((h-base-14)/38));local step=(h-base-15)/room
-        for i=1,room do
-            local a=v.hours[i];local cy=base+(i-.5)*step
-            d.rule(cy-step*.5);d.txt("hour"..i,20,cy-15,93,30,i==1 and "现在" or a.time,17,p.sub)
-            sky("sky"..i,130,cy-14,28,a)
-            if showRain then d.txt("pop"..i,200,cy-15,110,30,num(a.pop,"%"),17,d.ink,"right") end
-            d.txt("value"..i,w-130,cy-16,110,32,deg(a.temp),20,p.fg,"right")
-        end
-    elseif n>0 then
-        local x0=split and width+13 or 20;local y0=split and 78 or h-94
-        if split then d.box("divider",width,58,1,h-78,p.line) else d.rule(y0-4) end
-        for i=1,n do
-            local a=v.hours[i];local x=x0+(i-.5)*(w-x0-20)/n
-            d.txt("hour"..i,x-28,y0,56,25,i==1 and "现在" or a.time,14,p.sub,"center")
-            sky("sky"..i,x-12,y0+26,24,i==1 and v or a)
-            d.txt("value"..i,x-28,y0+52,56,26,deg(i==1 and v.temp or a.temp),17,p.fg,"center")
-            if showRain and split and d.high then d.txt("pop"..i,x-30,y0+84,60,27,num(a.pop,"%"),15,d.ink,"center") end
-        end
-    end
-    return d.scene
-end
+-- The home grid passes either a seven-hour snapshot or the complete forecast.
+-- Lay out in one unit on both axes so extra room goes to the forecast, not stretched text.
 local function preview(ctx,wx)
-    if DSC and (DSC.opted(ctx) or (ctx.settings.dscAccent or "auto")~="auto" or
-        (ctx.height<=ctx.width and ctx.width/ctx.height<1.58)) then return adaptive_weather(ctx,wx) end
-    if ctx.height>ctx.width then return full_portrait(ctx,wx) end
-    if wx.data and ctx.width>=1340 and ctx.width/ctx.height<2.65 then return large_preview(ctx,wx) end
-    local wide=ctx.width/ctx.height>2.65
-    local W=wide and 956 or 471
-    local d=canvas(ctx,W,245,true);local p=d.p;local v=wx.data
-    d.icon("pin",20,17,18,"map-pin",p.sub)
-    d.text("city",44,15,W-198,28,v and trim(v.site.city,12) or "天气",17)
-    d.text("stamp",W-184,17,165,25,stamp(wx),14,p.dim,"right")
+    local wide=ctx.width/ctx.height>=2.65
+    local large=not wide and ctx.width>=1340 and ctx.height>=860
+    local u=math.min(ctx.width/(large and 636 or 471),ctx.height/(large and 338 or 245))
+    local w,h=ctx.width/u,ctx.height/u
+    local d=canvas(ctx,w,h,true);local p=d.p;local v=wx.data
+    local mode=DSC and DSC.density(ctx) or (ctx.settings or {}).dscDensity or "detailed"
+    local compact,rich=mode=="compact",mode=="detailed"
+    local function field(i) return (ctx.settings or {})["dscField"..i]~=false end
+    local pad=large and 24 or 20
+    local city=v and v.site and v.site.city or "天气"
+    local status=ctx.data and ctx.data.demo and "示例数据" or stamp(wx)
+    d.icon("pin",pad,17,19,"map-pin",p.sub)
+    d.text("city",pad+27,12,w-2*pad-211,32,trim(city,math.floor((w-2*pad-211)/21)-1),20)
+    d.text("stamp",w-pad-176,15,176,26,status,15,p.sub,"right")
     if not v then
-        d.icon("cloud",W-148,77,90,"cloud-sun",p.amber)
-        d.text("empty",24,88,W-160,44,wx.pending==3 and "正在更新天气" or "选择天气城市",26)
-        d.text("hint",24,138,W-165,60,wx.notice or "点开卡片手动选城或通过网络定位",15,p.sub)
+        local cy=22+h/2
+        d.icon("cloud",w/2-198,cy-38,76,"cloud-sun",p.gold)
+        d.text("empty",w/2-98,cy-36,306,40,wx.pending==3 and "正在更新天气" or "选择天气城市",26)
+        d.text("hint",w/2-98,cy+10,306,28,trim(wx.notice or "打开详情选择城市或定位",17),16,p.sub)
         return d.finish()
     end
-    local today=v.today or v.days[v.index+1];local tw=math.min(137,46+31*(#num(v.temp)-1))
-    d.text("temperature",18,42,tw+30,81,deg(v.temp),tw>95 and 51 or 64)
-    d.text("condition",48+tw,56,121,29,conditions(v.code),20)
-    d.text("feels",48+tw,90,112,24,"体感 "..deg(v.feels),15,p.sub)
-    d.icon("up",21,126,15,"arrow-up",p.sub);d.text("high",38,124,43,23,deg(today.hi),14,p.sub)
-    d.icon("down",76,126,15,"arrow-down",p.sub);d.text("low",91,124,40,23,deg(today.lo),14,p.sub)
-    d.text("humid",137,124,91,23,"湿度 "..num(v.humidity,"%"),14,p.sub)
-    d.art("sky",math.max(229,145+tw),40,463-math.max(229,145+tw),109,v)
-    if wide then
-        for i,pair in ipairs({{wind(v.direction),cnWind(v.wind)},{"US AQI",num(v.aqi)},{"降水概率",num(v.hours[1].pop,"%")}}) do
-            local x=477+(i-1)*150;d.text("k"..i,x,61,144,24,pair[1],16,p.sub,"center");d.text("v"..i,x,92,144,41,pair[2],25,p.fg,"center")
+    local today=v.today or (v.days or {})[(v.index or 0)+1] or {}
+    local hours=v.hours or {};local n=field(3) and math.min(#hours,compact and 4 or 7) or 0
+    local split=n>0 and wide
+    local list=n>0 and h>=410
+    local edge=split and math.max(356,w*.44) or w
+    local left=split and edge+16 or pad
+    local width=w-left-pad
+    local pop=field(4) and not compact and (list or split or h>=322)
+    local strip=pop and 120 or 91
+    local chartH=list and not compact and n>1 and h>=530 and math.min(160,math.floor((h-450)*.8)) or 0
+    local base=h-12
+    if list then
+        n=math.min(n,math.floor((h-chartH-182)/39))
+        base=math.min(282,math.max(176,h-12-chartH-n*58))
+    elseif n>0 and not split then base=h-strip-6 end
+    local metrics={}
+    if not compact then
+        if field(2) then
+            metrics[#metrics+1]={"humid","湿度",num(v.humidity,"%")}
+            metrics[#metrics+1]={"wind",wind(v.direction),cnWind(v.wind)}
+        end
+        if field(4) and (rich or n==0) and not (pop and n>0) then
+            metrics[#metrics+1]={"rain","降水",num((hours[1] or {}).pop,"%")}
+        end
+        if rich then metrics[#metrics+1]={"aqi","US AQI",num(v.aqi)} end
+    end
+    local roomy=base>=212
+    local metricH=#metrics>0 and (roomy and 68 or 30) or 0
+    local heroH=base-46-metricH
+    local cy=46+heroH/2
+    local em=tempEm(v.temp)
+    local fs=math.min(86,math.floor(heroH*.66),math.floor((edge-221)/em))
+    local tw=math.ceil(em*fs)
+    local x=pad+tw+6
+    local range=deg(today.hi).." / "..deg(today.lo)
+    local extra=field(1) and heroH>=96
+    d.text("temperature",pad-2,cy-fs*.75,tw+2,fs*1.5,deg(v.temp),fs)
+    d.text("condition",x,cy-(extra and 43 or 30),110,31,conditions(v.code),20)
+    if field(1) then d.text("feels",x,cy+(extra and -11 or 2),110,26,"体感 "..deg(v.feels),16,p.sub) end
+    if extra or not field(1) then d.text("range",x,cy+(extra and 16 or 2),110,26,range,16,p.sub) end
+    local artX=math.max(x+115,edge*.55)
+    d.art("sky",artX,46,edge-artX-pad,heroH,v)
+    for i,m in ipairs(metrics) do
+        local step=(edge-2*pad)/#metrics;local mx=pad+(i-1)*step
+        if roomy then
+            d.text(m[1].."-key",mx,base-65,step,24,m[2],15,p.sub,"center")
+            d.text(m[1],mx,base-39,step,32,m[3],20,p.fg,"center")
+        else
+            d.text(m[1],mx,base-28,step,24,m[2].." "..m[3],14,p.sub,"center")
         end
     end
-    d.box("rule",20,152,W-40,1,p.line)
-    for i=1,7 do local h=v.hours[i];local x=37+(i-1)*(W-74)/6
-        d.text("hour"..i,x-35,161,70,21,i==1 and "现在" or h.time,14,p.sub,"center")
-        d.sky("sky"..i,x-12,184,24,i==1 and v or h)
-        d.text("value"..i,x-35,212,70,25,deg(i==1 and v.temp or h.temp),16,p.fg,"center")
+    if n==0 then return d.finish() end
+    if split then d.box("divider",edge,53,1,h-70,p.line)
+    else d.box("rule",pad,base,w-2*pad,1,p.line) end
+    if list then
+        if chartH>0 then
+            local temperatures={}
+            for i=1,n do temperatures[i]=(i==1 and v or hours[i]).temp end
+            d.text("hourly",left,base+6,width*.5,24,"逐时气温",15,p.sub)
+            d.text("period",left+width*.5,base+6,width*.5,24,"现在 – "..hours[n].time,15,p.sub,"right")
+            d.curve("hour-curve",left+2,base+36,width-4,chartH-46,temperatures,n,DSC and DSC.ink(ctx,p.blue) or p.blue)
+            base=base+chartH
+        end
+        local step=(h-base-10)/n
+        for i=1,n do
+            local a=hours[i];local item=i==1 and v or a;local y=base+step*(i-.5)
+            local side=math.min(37,step*.68)
+            d.text("hour"..i,left,y-14,width*.24,28,i==1 and "现在" or a.time,18,p.sub)
+            d.sky("sky"..i,left+width*.32-side/2,y-side/2,side,item)
+            if pop then d.text("pop"..i,left+width*.43,y-14,width*.29,28,"降水 "..num(a.pop,"%"),17,p.blue,"center") end
+            d.text("value"..i,left+width*.74,y-16,width*.26,32,deg(item.temp),21,p.fg,"right")
+        end
+    else
+        n=math.min(n,math.floor(width/56))
+        local step=width/n;local y=split and (h+42-strip)/2 or base+5
+        for i=1,n do
+            local a=hours[i];local item=i==1 and v or a;local x0=left+(i-1)*step
+            d.text("hour"..i,x0,y,step,23,i==1 and "现在" or a.time,14,p.sub,"center")
+            d.sky("sky"..i,x0+step/2-13,y+25,26,item)
+            d.text("value"..i,x0,y+54,step,27,deg(item.temp),17,p.fg,"center")
+            if pop then d.text("pop"..i,x0,y+84,step,25,num(a.pop,"%"),15,p.blue,"center") end
+        end
     end
     return d.finish()
 end
@@ -349,8 +305,9 @@ local function header(d,ctx,wx,loc)
     detail_back(d,ctx.theme,"back",navigation)
     d.text("title",130,15,loc and 186 or 74,42,loc and "天气位置" or "天气",27)
     if not loc and v then
-        d.icon("pin",210,24,19,"map-pin",p.sub);d.text("city",239,21,272,34,trim(v.site.city,13),19,p.sub)
-        d.icon("down",239+math.min(260,20*utf8.len(trim(v.site.city,13))),27,15,"chevron-down",p.sub)
+        local city=trim(v.site.city,12);local width=math.max(20,20*utf8.len(city))
+        d.icon("pin",210,24,19,"map-pin",p.sub);d.text("city",239,21,width,34,city,19,p.sub)
+        d.icon("down",245+width,27,15,"chevron-down",p.sub)
         d.action("location",199,12,335,44,"天气位置")
         local note=wx.notice or ((d.detailed and not wx.stale and v.time:sub(6,7).." 月 "..v.time:sub(9,10).." 日    " or "")..stamp(wx))
         d.text("stamp",538,23,390,28,note,16,wx.notice and p.amber or p.sub,"right")
@@ -366,12 +323,13 @@ local function forecast(d,v,s)
         d.frame(28-28*k,90-78*k,k)
     end
     d.box("now",28,78,532,226,p.tile,18)
-    local tw=math.min(154,63+39*(#num(v.temp)-1))
-    d.text("temperature",50,95,tw+35,112,deg(v.temp),tw>112 and 65 or 88)
-    d.text("condition",74+tw,108,142,36,conditions(v.code),23)
-    d.text("feels",74+tw,143,125,27,"体感 "..deg(v.feels),17,p.sub)
-    if not d.compact then d.text("range",74+tw,170,148,26,deg(today.hi).."  /  "..deg(today.lo),17,p.sub) end
-    local ax=tall and math.max(288,172+tw) or 288
+    local em=tempEm(v.temp);local size=math.min(80,math.floor(160/em));local tw=math.ceil(size*em)
+    local x=60+tw;local ty=d.compact and 115 or 101
+    d.text("temperature",50,148-size*.75,tw,size*1.5,deg(v.temp),size)
+    d.text("condition",x,ty,122,36,conditions(v.code),23)
+    d.text("feels",x,ty+38,122,27,"体感 "..deg(v.feels),17,p.sub)
+    if not d.compact then d.text("range",x,ty+68,122,27,deg(today.hi).." / "..deg(today.lo),17,p.sub) end
+    local ax=math.max(288,x+129)
     d.art("coast",ax,82,548-ax,131,v)
     d.box("now-rule",52,218,484,1,p.line)
     for i,item in ipairs({{"wind",wind(v.direction),cnWind(v.wind)},{"droplet","湿度",num(v.humidity,"%")},{"waves","US AQI",num(v.aqi)}}) do
@@ -399,7 +357,7 @@ local function forecast(d,v,s)
     end
     local dry=layer==1 and hi==0 and data_count==12
     local units=k==4 and " km/h" or m[3]
-    local title=dry and "未来 12 小时预计无降水" or hi<lo and "暂缺数据" or m[2].."   "..num(lo,units).." – "..num(hi,units)
+    local title=dry and "未来 12 小时预计无降水" or hi<lo and "暂缺数据" or m[2].."   "..num(lo).." – "..num(hi,units)
     if tall and not dry then title="未来 12 小时   ·   "..title end
     d.text("outlook-label",tall and 280 or 731,tall and 104 or 103,tall and 690 or 244,tall and 36 or 30,title,tall and 22 or 16,p.fg,"right")
     if dry then
@@ -448,7 +406,7 @@ local function forecast(d,v,s)
         local point=v.hours[off+selected]
         sub=(d.detailed and point.time.."   " or "")..conditions(point.code).." · 降水 "..num(point.pop,"%")
     end
-    d.text("period",tall and 522 or 539,tall and 460 or 456,331,tall and 30 or 28,unit.."   "..sub,tall and 17 or 15,p.sub,"right")
+    d.text("period",tall and 526 or 539,tall and 460 or 456,tall and 321 or 327,tall and 30 or 28,(unit~="" and unit.."   " or "")..sub,tall and 17 or 15,p.sub,"right")
     for i,n in ipairs({"chevron-left","chevron-right"}) do local x=tall and 858+(i-1)*60 or 876+(i-1)*48;local active=(i==1)==(off==12)
         d.icon("period"..i,x+(control-22)/2,445+(control-22)/2,22,n,active and p.fg or p.line);if active then d.action("toggle-hours",x,445,control,control,"切换时段") end end
     -- Keep moving backgrounds below every label, including during a long jump.
@@ -520,10 +478,14 @@ local function metrics(d,v)
         end
         if i<=10 then
             local flat=not d.compact and (curve or i==6 or i==9);local main=(i==7 or i==9 or i==4 and n and n>0) and dec(n) or num(n)
-            local size=#main>4 and 27 or 33
-            d.text(id.."value",x+17,y+(flat and 51 or 77),136,51,main,size)
-            local dx=math.min(107,math.ceil(#main*size*.56)+11)
-            if n then d.text(id.."unit",x+17+dx,y+(flat and 66 or 92),70,25,u,16,p.sub) end
+            -- Leave a gutter before the compass, rain icon or radial gauge.
+            local room=(i==4 and 125 or i==5 and 117 or not flat and limit and 109 or 196)
+            local unitWidth=n and u~="" and (u=="km/h" and 46 or u=="%" and 22 or 36) or 0
+            local em=n and utf8.len(main)*.62 or 1.1
+            local size=math.min(33,math.floor((room-unitWidth-5)/em))
+            local width=math.ceil(em*size);local cy=y+(flat and 76 or 102)
+            d.text(id.."value",x+17,cy-size*.75,width,size*1.5,main,size)
+            if unitWidth>0 then d.text(id.."unit",x+22+width,cy-11,unitWidth,25,u,16,p.sub) end
             if curve and flat then local a={};for j=1,12 do a[j]=nextH[j][curve] end;d.curve(id.."plot",x+21,y+106,190,35,a,12,col)
             elseif limit and flat then
                 for j=1,12 do d.box(id.."bar"..j,x+18+(j-1)*16.7,y+109,12,31,n and (j-.5)*limit/12<=n and col or p.line,4) end
@@ -588,8 +550,8 @@ local function calendar(d,v,s)
         else
             d.text("date"..i,x+6,top+11,30,26,i,16,col,"center")
             if a then
-                d.sky("sky"..i,x+43,top+H/2-15,30,a)
-                d.text("hi"..i,x+72,top+H/2-(d.compact and 12 or 23),48,26,deg(a.hi),17,p.fg,"right")
+                d.sky("sky"..i,x+40,top+H/2-15,30,a)
+                d.text("hi"..i,x+72,top+H/2-(d.compact and 13 or 26),48,26,deg(a.hi),17,p.fg,"right")
                 if not d.compact then d.text("lo"..i,x+72,top+H/2+1,48,26,deg(a.lo),16,p.sub,"right") end
             else d.text("dash"..i,x+70,top+H/2-12,43,25,"—",16,p.dim,"right") end
         end
@@ -605,7 +567,7 @@ local function calendar(d,v,s)
     elseif pick then
         d.sky("picked-sky",46,619,45,pick)
         d.text("chosen",110,614,352,31,mon.." 月 "..tonumber(pick.date:sub(9)).." 日 · "..conditions(pick.code),19)
-        d.text("picked-info",110,649,423,27,(pick.date==today and "今天" or pick.date<today and "历史" or "预报").."   "..deg(pick.hi).." / "..deg(pick.lo).."    降水 "..dec(pick.rain," mm"),16,p.sub)
+        d.text("picked-info",110,649,377,27,(pick.date==today and "今天" or pick.date<today and "历史" or "预报").."   "..deg(pick.hi).." / "..deg(pick.lo).."    降水 "..dec(pick.rain," mm"),16,p.sub)
     end
     if d.compact then return end
     if n>0 then

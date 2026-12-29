@@ -358,9 +358,10 @@ local function summary(d,settings,today,a,pin,portrait)
     local bottom=portrait and 292 or 654
     if not pin and not d.high then bottom=portrait and (d.low and 194 or 236) or (d.low and 495 or 566) end
     local label=hasPin and "取消标记" or pin and "更换重要日期" or "设为重要日期"
-    d.box("pin-fill",left,bottom,width,portrait and 48 or 60,p.soft,13)
-    d.text("pin-label",left,bottom+(portrait and 11 or 16),width,31,label,19,p.fg,"center")
-    d.action("pin",left,bottom,width,portrait and 48 or 60,label)
+    local height=portrait and 48 or 60
+    d.box("pin-fill",left,bottom,width,height,p.soft,13)
+    d.text("pin-label",left,bottom+(height-30)/2,width,30,label,19,p.fg,"center")
+    d.action("pin",left,bottom,width,height,label)
 end
 
 local function grid(d,settings,today,a,pin,picking,portrait)
@@ -382,7 +383,7 @@ local function grid(d,settings,today,a,pin,picking,portrait)
         if enabled then d.action(id,bx,y+16,52,50,(dir<0 and "上一" or "下一")..(picking and "年" or "月")) end
     end
     d.box("today-bg",x+w-174,y+16,90,50,p.soft,13)
-    d.text("today-text",x+w-174,y+27,90,31,"今天",19,p.fg,"center")
+    d.text("today-text",x+w-174,y+26,90,30,"今天",19,p.fg,"center")
     d.action("today",x+w-174,y+16,90,50,"回到今天")
     local left=x+18
     if picking then

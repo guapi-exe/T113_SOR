@@ -80,7 +80,8 @@ int desk_ui_touch_frame(Desk *d,const DeskTouchPoint *points,int count,int capac
     if(!u||u->page!=UI_TOUCH_TEST)return 0;
     int rotation=desk_rotation(d),previous=u->touch_count;
     int limit=(int)(sizeof u->touches/sizeof u->touches[0]);
-    for(int i=0;i<count&&i<limit;i++){
+    if(count>limit)count=limit;
+    for(int i=0;i<count;i++){
         DeskTouchPoint pt=points[i];desk_rotation_inverse(rotation,&pt.x,&pt.y);
         if(count==1&&!previous&&pt.x*1024>=18&&pt.x*1024<114){
             double y=pt.y*(rotation%180?1365:768)-(rotation%180?20:0);
@@ -97,7 +98,10 @@ int desk_ui_touch_frame(Desk *d,const DeskTouchPoint *points,int count,int capac
 }
 static void stage_touch_test(Desk *d,SettingsUI *u,SettingsCanvas *v){
     char stats[96];
-    snprintf(stats,sizeof stats,"当前 %d 指     最高 %d 指",u->touch_count,u->touch_peak);
+    int capacity=desk_touch_capacity(d),hz=desk_touch_rate(d);
+    if(capacity)u->touch_capacity=capacity;
+    if(hz&&u->touch_count==1)snprintf(stats,sizeof stats,"%d Hz     当前 %d 指     最高 %d 指",hz,u->touch_count,u->touch_peak);
+    else snprintf(stats,sizeof stats,"当前 %d 指     最高 %d 指",u->touch_count,u->touch_peak);
     ui_label(&v->c,"touch-stats",(Box){494,12,498,48},stats,21,v->fg,"right");
     rect(&v->c,(Box){28,84,968,v->height-112},20,v->panel);
     if(!u->touch_count){
@@ -116,7 +120,7 @@ static void stage_touch_test(Desk *d,SettingsUI *u,SettingsCanvas *v){
         snprintf(stats,sizeof stats,"%d",pt->id%1000);
         ui_label(&v->c,NULL,(Box){x-25,y-24,50,48},stats,20,ink,"center");
     }
-    u->touch_dirty=0;u->touch_draw_at=desk_millis()+32;
+    u->touch_dirty=0;u->touch_draw_at=desk_millis()+16;
 }
 static void stage_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
     if(u->page==UI_TOUCH_TEST){stage_touch_test(d,u,v);return;}
@@ -131,7 +135,7 @@ static void stage_scene(Desk *d,SettingsUI *u,SettingsCanvas *v){
         ui_options(v,1,"时间格式","format",!strcmp(dj_str(dj_get(cfg,"idleClock"),"hourFormat","24h"),"12h"),2,(const char*[]){"24 小时","12 小时"});
         ui_options(v,2,"屏幕外观","theme",!strcmp(dj_str(cfg,"theme","dark"),"light"),2,(const char*[]){"深色","浅色"});
         ui_options(v,3,"旋转方式","rotation",d->orientation.enabled?(d->orientation.landscape_only?1:2):0,3,(const char*[]){"锁定","上下翻转","四向自动"});
-        ui_step(v,4,"屏幕亮度","brightness",(int)dj_num(cfg,"brightness",50),"%");
+        ui_step(v,4,"屏幕亮度","brightness",brightness(d),"%");
         ui_button(v,"guide-offline",(Box){580,y,180,56},"跳过联网",0);
         ui_button(v,"network",(Box){776,y,220,56},"连接无线网络",1);return;
     }

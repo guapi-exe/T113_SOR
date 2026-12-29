@@ -3,10 +3,11 @@
 #include <stdint.h>
 #include <string.h>
 #include "stream_projection.h"
+#include "wfd_projection.h"
 
 /* Physical reader and HTTP loop run on the same thread. Preserve contact edges
  * across a burst of GT928 reports; coalesce only moves with the same IDs. */
-typedef struct {int pw,ph,left,top,width,height,source_w,source_h;} DscCastViewport;
+typedef struct {int pw,ph,left,top,width,height,source_w,source_h;DscWfdProjection shown;} DscCastViewport;
 typedef struct {uint16_t id,x,y;} DscCastPoint;
 typedef struct {
     uint64_t at;
@@ -26,8 +27,11 @@ static inline int cast_point(DscCastReport *r,const DscCastViewport *v,int video
                              int angle,unsigned id,double x,double y){
     if(id>65535||r->count>=2||!(x>=0&&x<=1&&y>=0&&y<=1))return 0;
     if(video){
-        if(!dsc_stream_unproject(angle,&x,&y))return 0;
-        r->width=1280;r->height=960;
+        int width=v&&v->source_w?v->source_w:1280,height=v&&v->source_h?v->source_h:960;
+        DscWfdProjection fit=v&&v->shown.w?v->shown:dsc_wfd_layout(width,height,angle,0);
+        if(fit.width!=width||fit.height!=height||fit.angle!=angle)return 0;
+        if(!dsc_wfd_unproject(&fit,&x,&y))return 0;
+        r->width=(uint16_t)width;r->height=(uint16_t)height;
     }else{
         if(!v->width||!v->height)return 0;
         double u=(x*v->pw-v->left)/v->width,w=(y*v->ph-v->top)/v->height;

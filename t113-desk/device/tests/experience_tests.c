@@ -7,7 +7,7 @@
 
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"experience:%d %s: %s\n",__LINE__,#x,error);return 1;}}while(0)
 static cJSON *picture(const char *dir,int number,char id[65]){
-    char path[DESK_PATH];snprintf(path,sizeof(path),"%s/music/radio-%d.jpg",dir,number);
+    char path[DESK_PATH];snprintf(path,sizeof(path),"%s/wall-%d.jpg",dir,number);
     FILE *f=fopen(path,"rb");if(!f)return NULL;
     static unsigned char bytes[96*1024];size_t len=fread(bytes,1,sizeof(bytes),f);fclose(f);
     DscSha256 hash;unsigned char raw[32];dsc_sha_init(&hash);dsc_sha_update(&hash,bytes,len);dsc_sha_final(&hash,raw);dsc_sha_hex(raw,id);
@@ -22,11 +22,11 @@ static int has_text(const Desk *d,const char *name,const char *text){
 }
 int main(int argc,char **argv){
     static Desk d;char error[DESK_ERR]={0},id[65],other[65];int status;
-    CHECK(argc==3);CHECK(desk_init(&d,argv[1],argv[2],error));
+    CHECK(argc==4);CHECK(desk_init(&d,argv[1],argv[2],error));
     d.width=1024;d.height=768;d.home.enabled=d.headless=d.touch_navigation=1;
     cJSON *settings=desk_default_settings();dj_set(settings,"appearance",cJSON_CreateObject());
     dj_set(settings,"quietNotifications",cJSON_CreateFalse());CHECK(desk_save_settings(&d,settings,error));
-    cJSON *photo=picture(argv[1],1,id),*second=picture(argv[1],2,other);CHECK(photo&&second&&strcmp(id,other));
+    cJSON *photo=picture(argv[3],1,id),*second=picture(argv[3],2,other);CHECK(photo&&second&&strcmp(id,other));
     cJSON *res=desk_wall_exchange(&d,photo,&status,error);CHECK(res&&status==200);cJSON_Delete(res);
     CHECK(desk_wall_slot(&d,id)>=0&&!*desk_wall_id(d.settings));
     cJSON *style=dj_parse("{\"tint\":\"#473671\",\"radius\":30,\"accent\":\"#B8ABFF\",\"shade\":42,\"motion\":\"reduced\"}");

@@ -6,7 +6,9 @@
 #include "cJSON.h"
 #include "orientation.h"
 #include "cast_touch.h"
+#include "cast_menu.h"
 #include "desk_direct.h"
+#include "desk_lan.h"
 #define DESK_VERSION "0.9.2-preview.1"
 #define DESK_MAX_CARDS 64
 #define DESK_MAX_BODY (1024U * 1024U)
@@ -63,6 +65,7 @@ typedef struct DeskDisplay {
 } DeskDisplay;
 typedef struct DeskHome {
     int enabled, dock, panel, option, pressed, gesture, brightness, audio_visible, volume;
+    int slider_cap, slider_source; /* Power state at pointer-down; never persist across supply changes. */
     double down_x, down_y;
     uint64_t down_ms, next_sample, next_preview, last_tap;
     double tap_x,tap_y;
@@ -122,6 +125,7 @@ typedef struct Desk {
     WheelSwitch wheel;
     /* Temporary video grant and optional, physically sourced touch return. */
     DscCastTouch cast_touch;
+    DeskCastMenu cast_menu;
     char cast_session[65];
     DeskDirect direct;
     struct DeskTV *tv;
@@ -173,6 +177,7 @@ typedef struct Desk {
     uint64_t hub_resume_until;
     int hub_confirmed;
     int panel_reopen_failed;
+    DeskLan lan;
 } Desk;
 
 /* This is the age of the last PC sample received over the link, not the PC clock. */
@@ -246,6 +251,11 @@ int desk_backlight_start(Desk *d, char *error);
 int desk_backlight_level(Desk *d, unsigned brightness, char *error);
 void desk_backlight_close(Desk *d);
 int desk_cast_begin(Desk *d);
+int desk_cast_menu_input(Desk *d,const cJSON *event,int rows,int paused);
+void desk_cast_menu_open(Desk *d,int rows,int paused);
+void desk_cast_menu_refresh(Desk *d,int rows,int paused,uint64_t now);
+void desk_cast_menu_close(Desk *d);
+int desk_tv_idle(const Desk *d);
 /* A local, volatile display session. Never a persisted PC streaming mode. */
 int desk_tv_supported(void);
 const char *desk_tv_code(const Desk *d);
@@ -254,12 +264,21 @@ void desk_tv_close(Desk *d);
 int desk_tv_poll(Desk *d,uint64_t now);
 int desk_tv_event(Desk *d,const cJSON *event,char *error);
 int desk_tv_visual(const Desk *d);
+int desk_tv_mirroring(const Desk *d);
+int desk_tv_mirror_size(const Desk *d,int *width,int *input_state);
 cJSON *desk_tv_snapshot(const Desk *d);
 cJSON *desk_tv_scene(Desk *d);
 int desk_tv_player(void);
+int desk_tv_owns_volume(const Desk *d);
 void *desk_tv_sound_begin(void);
+void *desk_tv_sound_start(int raw,int speaker);
+int desk_tv_sound_pa(void *handle,int speaker);
+int desk_tv_sound_gain(void *handle,int raw);
+void desk_tv_sound_master(void *handle,int percent);
 void desk_tv_sound_end(void *handle);
+enum { DESK_PHONE_RESTORE, DESK_PHONE_VISIBLE, DESK_PHONE_PREPARE };
 #ifdef DSC_PHONE_VIDEO
+int desk_renderer_cast_menu(Desk *d);
 int desk_renderer_phone(Desk *d,int hold);
 void desk_renderer_tv(Desk *d,int compact);
 int desk_renderer_tv_park(Desk *d,int park);
@@ -300,11 +319,14 @@ int desk_home_dragging_slider(const Desk *d);
 void desk_home_slider_sync(Desk *d,const cJSON *next);
 int desk_home_sample(Desk *d,uint64_t now);
 typedef struct { int id; double x,y; } DeskTouchPoint;
+void desk_tv_contacts(Desk *d,const DeskTouchPoint *points,int count);
 int desk_ui_touch_frame(Desk *d,const DeskTouchPoint *points,int count,int capacity);
 void desk_touch_poll(Desk *d);
 void desk_touch_close(Desk *d);
 int desk_touch_connected(const Desk *d);
 void desk_touch_timing(const Desk *d,cJSON *status);
+int desk_touch_capacity(const Desk *d);
+int desk_touch_rate(const Desk *d);
 int desk_touch_notify_fd(const Desk *d);
 cJSON *desk_lua_call(const char *source, const char *function, const cJSON *ctx,
                      const cJSON *event, char *error);

@@ -141,7 +141,8 @@ static int panel_counters(LcdSample *sample){
 /* The startup path is for a zero-IRQ handoff only. During operation the
  * desktop passes its *locked* file description on stdin after parking the
  * renderer, releasing the shared I2C bus and unexporting the backlight. */
-static int recover_dsi(int running){
+static int recover_dsi(LcdAction reason){
+    int running=reason!=LCD_OK;
     static const char model[]="T113-S3 custom board, UART3 SPI NAND bring-up";
     static const char path[]="/tmp/lv-native-display.lock";
     if(!exact_value("/proc/device-tree/model",model,sizeof(model)))return 0;
@@ -159,9 +160,9 @@ static int recover_dsi(int running){
     fd=open("/dev/disp",O_RDWR|O_CLOEXEC);
     if(fd<0||ioctl(fd,DISP_GET_OUTPUT_TYPE,args)!=DISP_OUTPUT_TYPE_LCD||
        ioctl(fd,DISP_GET_SCN_WIDTH,args)!=WIDTH||ioctl(fd,DISP_GET_SCN_HEIGHT,args)!=HEIGHT)goto done;
-    for(int n=0;n<(running?2:1);n++){
+    for(int n=0;n<(reason==LCD_STALLED?2:1);n++){
         usleep(running?620000:120000);
-        if(!panel_counters(&last)||(running?!lcd_stuck(first,last):last.irq!=0)||
+        if(!panel_counters(&last)||(running?!lcd_recheck(reason,first,last):last.irq!=0)||
            access(PWM "pwm7",F_OK)==0||errno!=ENOENT)goto done;
         first=last;
     }
@@ -188,7 +189,10 @@ static int recover_dsi(int running){
 #endif
         ok=panel_counters(&first);
         usleep(620000);
-        ok=ok&&panel_counters(&last)&&last.irq>=first.irq+30&&last.err==first.err;
+        /* A live reattached DSI still needs bridge training. Confirm quality
+         * on the actual desktop after training, not only on the parked fb. */
+        ok=ok&&panel_counters(&last)&&last.irq>=first.irq+30&&
+           (reason==LCD_INTERMITTENT||last.err==first.err);
     }
     printf("DSC DSI restart: off=%d on=%d irq=%llu err=%u verified=%d\n",off,on,last.irq,last.err,ok);
 done:
@@ -196,9 +200,11 @@ done:
     close(lock);return ok;
 }
 int main(int argc,char **argv){
-    if(argc==2&&!strcmp(argv[1],"--recover-dsi"))return recover_dsi(0)?0:9;
+    if(argc==2&&!strcmp(argv[1],"--recover-dsi"))return recover_dsi(LCD_OK)?0:9;
     if(argc==2&&!strcmp(argv[1],"--supports-output-recovery"))return 0;
-    if(argc==2&&!strcmp(argv[1],"--recover-output"))return recover_dsi(1)?0:9;
+    if(argc==2&&!strcmp(argv[1],"--recover-output"))return recover_dsi(LCD_STALLED)?0:9;
+    if(argc==2&&!strcmp(argv[1],"--supports-intermittent-recovery"))return 0;
+    if(argc==2&&!strcmp(argv[1],"--recover-intermittent"))return recover_dsi(LCD_INTERMITTENT)?0:9;
     if(argc==2&&!strcmp(argv[1],"--clear-panel-bus"))return clear_panel_bus()?0:9;
     if(argc==2&&!strcmp(argv[1],"--boot-protocol")){puts("DSC_SPLASH_V2");return 0;}
     if(argc==2&&!strcmp(argv[1],"--frames")){

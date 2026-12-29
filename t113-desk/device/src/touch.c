@@ -115,7 +115,12 @@ static Touch *discover(void){
     return t;
 }
 static void emit(Desk *d,const char *phase,double x,double y){
-    if(d->cast_touch.connected&&!strcmp(phase,"cancel")){
+    if(desk_tv_mirroring(d)&&!strcmp(phase,"cancel")){
+        desk_tv_contacts(d,NULL,-1);d->orientation_contact=0;
+        Touch *reader=d->touch;if(reader)reader->cast_contacts=0;
+        if(!d->cast_menu.rows)return;
+    }
+    if(d->cast_touch.connected&&!d->cast_menu.rows&&!strcmp(phase,"cancel")){
         cast_queue(&d->cast_touch,(DscCastReport){.at=desk_millis(),.count=DSC_TOUCH_CANCEL});
         d->cast_touch.blocked=d->orientation_contact=0;
         Touch *reader=d->touch;if(reader)reader->cast_contacts=0;
@@ -153,7 +158,7 @@ int desk_touch_snapshot(const Desk *d,unsigned char *out,int size){
 /* Match tracking IDs, not slot order. Consume releases after a chord. */
 static int shortcut(Desk *d,Touch *t){
     if(!t->chord.state){
-        if(t->active<2||!d->home.enabled||d->focused||d->settings_ui||d->pocket||d->screen_terminal||
+        if(t->active<2||!d->home.enabled||d->focused||d->settings_ui||desk_home_dragging_slider(d)||d->pocket||d->screen_terminal||
            d->tv||d->cast_sequence||d->clock_notice_visible||desk_management_pairing_active()||
            d->display.state!=DESK_DISPLAY_ACTIVE||strcmp(dj_str(d->settings,"mode","cards"),"cards"))return 0;
         if(t->primary>=0){t->primary=-1;emit(d,"cancel",t->last_x,t->last_y);if(d->touch!=t)return 1;}
@@ -178,11 +183,36 @@ static void report(Desk *d,Touch *t){
     for(i=0;i<t->count;i++)t->active+=t->contacts[i].id>=0;
     if(t->active>t->peak)t->peak=t->active;
     if(t->active>1)t->multi_reports++;
-    if(t->blocked){if(!any_contact(t))t->blocked=0;return;}
-    if(d->cast_sequence&&*d->cast_touch.key){
+    if(t->blocked){
+        if(!any_contact(t)){
+            t->blocked=t->cast_contacts=d->orientation_contact=0;
+            if(desk_tv_mirroring(d))desk_tv_contacts(d,NULL,0);
+        }
+        return;
+    }
+    /* A second finger or a tracking-ID swap is never an activation. Consume
+     * the rest of this gesture locally, even if the wheel closes the panel. */
+    int local_panel=d->cast_menu.rows||(d->tv&&dj_num(d->frame,"mirrorPromptAngle",-1)>=0);
+    if(local_panel&&(t->active>1||(t->active&&t->primary>=0&&t->contacts[t->primary].id!=t->tracking))){
+        t->primary=-1;t->cast_contacts=0;t->blocked=1;
+        emit(d,"cancel",t->last_x,t->last_y);return;
+    }
+    if(!local_panel&&desk_tv_mirroring(d)&&d->display.state==DESK_DISPLAY_ACTIVE&&
+       !d->clock_notice_visible&&!desk_management_pairing_active()){
+        DeskTouchPoint points[MAX_CONTACTS];int n=0;
+        for(i=0;i<t->count;i++)if(t->contacts[i].id>=0){
+            const Contact *c=&t->contacts[i];
+            double x=normalized(c->x,&t->ax),y=normalized(c->y,&t->ay);
+            points[n++]=(DeskTouchPoint){c->id,t->goodix?1.-x:x,t->goodix?1.-y:y};
+        }
+        if(t->primary>=0&&n){t->blocked=1;desk_tv_contacts(d,NULL,-1);}
+        else desk_tv_contacts(d,points,n);
+        t->primary=-1;t->cast_contacts=t->active;d->orientation_contact=!!t->active;return;
+    }
+    if(d->cast_sequence&&*d->cast_touch.key&&!d->cast_menu.rows){
         DscCastTouch *cast=&d->cast_touch;
         t->primary=-1;t->cast_contacts=t->active;d->orientation_contact=!!t->active;
-        if(!cast->connected||(d->cast_avc&&!d->cast_presented)){
+        if(!cast->connected||(d->cast_avc&&(!d->cast_presented||!cast->viewport.source_w))){
             cast->blocked=!!t->active;return;
         }
         DscCastReport r={.at=desk_millis(),.frame=d->cast_sequence,.quarter=(unsigned char)(d->cast_angle/90)};
@@ -197,7 +227,14 @@ static void report(Desk *d,Touch *t){
         if(!cast->blocked||!t->active)cast_queue(cast,r);
         return;
     }
-    if(t->cast_contacts){t->cast_contacts=t->active;return;}
+    if(t->cast_contacts){
+        t->cast_contacts=t->active;d->orientation_contact=!!t->active;
+        if(!t->active){
+            d->cast_touch.blocked=0;
+            if(desk_tv_mirroring(d))desk_tv_contacts(d,NULL,0);
+        }
+        return;
+    }
     if(shortcut(d,t))return;
     if(d->settings_ui&&d->display.state==DESK_DISPLAY_ACTIVE&&!d->clock_notice_visible&&!desk_management_pairing_active()){
         DeskTouchPoint points[MAX_CONTACTS];int n=0;
@@ -222,8 +259,17 @@ static void report(Desk *d,Touch *t){
             for(i=0;i<t->count;i++)if(t->contacts[i].id>=0){t->primary=i;break;}
         }
     }else if(t->primary>=0 && t->contacts[t->primary].id!=t->tracking){
-        double x=t->last_x,y=t->last_y;t->primary=-1;t->blocked=any_contact(t);
-        emit(d,"up",x,y);return;
+        /* An incidental second contact must not steal a captured slider.
+         * Slot order can change on an evdev reader; follow the original ID.
+         * A replacement finger alone is not a release or a new press. */
+        if(desk_home_dragging_slider(d)&&t->active){
+            for(i=0;i<t->count;i++)if(t->contacts[i].id==t->tracking)break;
+            if(i<t->count)t->primary=i;
+            else{t->primary=-1;t->blocked=1;emit(d,"cancel",t->last_x,t->last_y);return;}
+        }else{
+            double x=t->last_x,y=t->last_y;t->primary=-1;t->blocked=any_contact(t);
+            emit(d,"up",x,y);return;
+        }
     }
     int fresh=t->primary<0;
     if(fresh){for(i=0;i<t->count;i++)if(t->contacts[i].id>=0){t->primary=i;break;}}
@@ -275,6 +321,20 @@ static unsigned timing_p95(const unsigned *samples,unsigned n){
     if(n>TOUCH_WINDOW)n=TOUCH_WINDOW;
     memcpy(window,samples,n*sizeof(*samples));qsort(window,n,sizeof(*samples),timing_cmp);
     return window[(95*n-1)/100];
+}
+int desk_touch_capacity(const Desk *d){
+    const Touch *t=d->touch;
+    return t&&t->connected?t->capacity:0;
+}
+int desk_touch_rate(const Desk *d){
+    const Touch *t=d->touch;
+    if(!t||!t->goodix||!t->connected)return 0;
+    const TouchTiming *s=&t->timing;
+    unsigned n=s->intervals>32?32:s->intervals;
+    if(n<4||!s->last_at||desk_millis()-s->last_at>250)return 0;
+    uint64_t sum=0;
+    for(unsigned i=1;i<=n;i++)sum+=s->gap[(s->intervals-i)%TOUCH_WINDOW];
+    return sum?(int)((1000u*n+sum/2)/sum):0;
 }
 void desk_touch_timing(const Desk *d,cJSON *status){
     const Touch *t=d->touch;if(!t||!status)return;
@@ -330,6 +390,7 @@ static void consume_goodix(Desk *d,Touch *t,const DeskGoodixFrame *frame){
 }
 void desk_touch_close(Desk *d){
     Touch *t=d->touch;d->orientation_contact=0;
+    if(desk_tv_mirroring(d))desk_tv_contacts(d,NULL,0);
     if(desk_pocket_playing(d))desk_pocket_contacts(d,NULL,-1);
     if(t){
         if(t->goodix)desk_goodix_close(t->goodix);else close(t->fd);
@@ -379,6 +440,8 @@ void desk_touch_poll(Desk *d){
 #else
 int desk_touch_accel(const Desk *d,DeskAccel *a){(void)d;(void)a;return 0;}
 void desk_touch_poll(Desk *d){(void)d;}
+int desk_touch_capacity(const Desk *d){(void)d;return 0;}
+int desk_touch_rate(const Desk *d){(void)d;return 0;}
 void desk_touch_timing(const Desk *d,cJSON *status){(void)d;(void)status;}
 void desk_touch_close(Desk *d){(void)d;}
 int desk_touch_connected(const Desk *d){(void)d;return 0;}

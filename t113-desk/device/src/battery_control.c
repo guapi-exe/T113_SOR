@@ -7,7 +7,7 @@
  * JEITA, the charge enable bit, timer configuration or DP/DM controls. */
 enum { INPUT=0x00, CTRL=0x01, ICHG=0x02, VREG=0x04, TIMER=0x05,
        ILIM=0x06, BATFET=0x07, STATUS=0x08, FAULT=0x09, DPM=0x0a, PART=0x0b,
-       JEITA=0x0d, ADC=0x11, DETECT=0x12, VBAT=0x13, TS=0x15, VBUS=0x16,
+       JEITA=0x0d, ADC=0x11, DETECT=0x12, VBAT=0x13, VSYS=0x14, TS=0x15, VBUS=0x16,
        IBAT=0x17, IBUS=0x18, DISABLE=0x19 };
 
 static int min_i(int a,int b) { return a < b ? a : b; }
@@ -97,9 +97,20 @@ static int acquire(BatBus *b,BatSample *s)
     unsigned source=end>>5;
     s->power=(source && source!=4 && source!=7 && (end&4) && (r[DPM]&128));
     s->phase=(end>>3)&3;
-    if (!r[VBAT] || r[VBAT]>232 || r[TS]>111 ||
-        (s->power && (!r[VBUS] || r[IBUS]>132))) return 0;
-    s->vbat_mv=2304+(1098*r[VBAT]+50)/100;
+    if (s->power && (!r[VBUS] || r[IBUS]>132)) return 0;
+    /* V2 open socket signature captured on POWER. A TS fault or a low
+     * battery reading alone must never be treated as a missing pack.
+     * Require a live SYS rail and qualify on a second complete sample. */
+    if (s->power && s->phase==0 && !r[VBAT] && !r[IBAT] && r[TS]==0x7f &&
+        (r[FAULT]&7)==5 && r[VSYS]>=90 && r[VSYS]<=210) {
+        s->cell_state=DESK_CELL_ABSENT;
+    } else {
+        if (!r[VBAT] || r[VBAT]>232) return 0;
+        /* TS and VBAT are different channels. An unavailable TS conversion
+         * still inhibits charge and brightness, but does not erase VBAT. */
+        s->cell_state=DESK_CELL_PRESENT;
+        s->vbat_mv=2304+(1098*r[VBAT]+50)/100;
+    }
     if (s->power) {
         s->vbus_mv=2600+50*r[VBUS];
         s->input_ma=(251*r[IBUS]+5)/10;
@@ -166,6 +177,8 @@ void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample 
     *s=(BatSample){0};
     int gap=(!c->last_ms || now<=c->last_ms || now-c->last_ms>3500);
     c->last_ms=now;
+    unsigned previous_empty=gap?0:c->empty_samples;
+    c->empty_samples=0;
     if (!identified(b)) {
         reset_ramp(c);
         s->reason=c->owns_input?"input-limit-unconfirmed":"no-chip";
@@ -173,8 +186,29 @@ void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample 
     }
     s->present=1;
     if (!acquire(b,s)) { backoff(c,b,s,"unstable-sample"); return; }
+    /* After POWER is unplugged REGN runs only during a conversion. Give a
+     * saturated TS channel one more one-shot before latching a thermal fault.
+     * Never discard a latched/live fault, VBUS transition or damaged sample. */
+    if (!s->power && (!r[TS] || r[TS]>=111) && !s->history && !r[FAULT] &&
+        !(r[STATUS]&2) && !(r[DPM]&4) && s->vbat_mv>3550 && s->vbat_mv<=4250) {
+        BatSample retry={.present=1};
+        b->delay_ms(20);
+        if (acquire(b,&retry)) {
+            *s=retry;
+            if (s->power) c->inhibit_ramp=1;
+        }
+    }
     s->input_limit=100+100*min_i(32,r[INPUT]&63);
     s->charge_limit=60*min_i(85,r[ICHG]&127);
+    if (s->cell_state==DESK_CELL_ABSENT) {
+        c->empty_samples=previous_empty?2:1;
+        if (!previous_empty) {
+            s->cell_state=DESK_CELL_UNKNOWN;
+            s->fresh=0;
+        }
+        backoff(c,b,s,previous_empty?"no-battery":"checking-battery");
+        return;
+    }
     s->budget_ma=budget(l,s->vbat_mv);
     if (!s->power) {
         c->retry_ms=0; c->session_limit=0;
@@ -294,7 +328,8 @@ DeskPowerSource bat_source(int fresh,int power,int pd13,int configured)
     if (!fresh || (pd13!=0 && pd13!=1)) return DESK_POWER_UNKNOWN;
     if (power) return configured==1?DESK_POWER_BOTH:DESK_POWER_POWER;
     if (!pd13) return DESK_POWER_DATA;
-    if (configured==1) return DESK_POWER_UNKNOWN;
+    /* The UDC may still report configured after the host was disconnected.
+     * When POWER is gone, the live mux takes precedence over enumeration. */
     return DESK_POWER_BATTERY;
 }
 
@@ -318,15 +353,22 @@ void bat_observe(BatSample *s,BatGuard *g,uint64_t now,int pd13,int usb,int rail
     s->pd13=pd13; s->usb=usb; s->rail_drop=rail_drop;
     s->requested=requested; s->actual=actual;
     s->source=bat_source(s->fresh,s->power,pd13,usb);
-    s->ntc=ntc_state(s->reg[FAULT]);
-    s->temperature_dc=s->fresh && s->ntc!=BAT_GUARD_NTC_INVALID ?
+    int absent=s->cell_state==DESK_CELL_ABSENT;
+    s->ntc=absent?BAT_GUARD_NTC_NORMAL:ntc_state(s->reg[FAULT]);
+    s->temperature_dc=s->fresh && !absent && s->ntc!=BAT_GUARD_NTC_INVALID ?
         bat_cell_temperature(s->reg[TS]) : DESK_BATTERY_TEMP_UNKNOWN;
     s->temp_verified=verified && s->temperature_dc!=DESK_BATTERY_TEMP_UNKNOWN;
     /* Read latched and live fault codes separately: ORing two different
      * NTC codes would create a third, unrelated status. */
     int ntc=s->ntc,previous=ntc_state(s->history);
+    /* Only the open-socket COLD indication is expected without a cell.
+     * Retain independent latched faults, thermal regulation and VBUS checks. */
+    if (absent && previous==BAT_GUARD_NTC_COLD) previous=BAT_GUARD_NTC_NORMAL;
     if (!ntc || (ntc<BAT_GUARD_NTC_COLD && previous>=BAT_GUARD_NTC_COLD)) ntc=previous;
-    if (s->fresh && (!s->reg[TS] || s->reg[TS]>=111)) s->ntc=ntc=BAT_GUARD_NTC_INVALID;
+    if (s->fresh && !absent && (!s->reg[TS] || s->reg[TS]>=111)) {
+        s->ntc=BAT_GUARD_NTC_INVALID;
+        if (ntc<BAT_GUARD_NTC_COLD) ntc=BAT_GUARD_NTC_INVALID;
+    }
     BatGuardInput in={
         .source=s->source,.fresh=s->fresh,.vbat_mv=s->vbat_mv,
         .vbus_mv=s->power?s->vbus_mv:-1,.charging=charging(s),
@@ -334,9 +376,9 @@ void bat_observe(BatSample *s,BatGuard *g,uint64_t now,int pd13,int usb,int rail
         .temperature_dc=s->temp_verified?s->temperature_dc:DESK_BATTERY_TEMP_UNKNOWN,
         .temp_verified=s->temp_verified,
         .thermal=!!(s->reg[STATUS]&2),.vdpm=s->power && (s->reg[DPM]&64),
-        .idpm=s->power && (s->reg[DPM]&32),.ntc=ntc,
+        .no_cell=absent,.ntc=ntc,
         .fault=!!(((s->reg[FAULT]|s->history)&0x78) || (s->reg[DPM]&4) || s->charge_ma>1620),
-        .brightness=actual,.requested=requested,.rail_drop=rail_drop || (s->power && pd13==1)
+        .rail_drop=rail_drop || (s->power && pd13==1)
     };
     s->guard=bat_guard_update(g,now,&in);
 }
@@ -366,6 +408,7 @@ DeskBatteryView bat_view(const BatSample *s,uint64_t age)
         if (s->reason || s->present) v.state=DESK_BATTERY_UNKNOWN;
         return v;
     }
+    v.cell_state=s->cell_state;
     v.battery_mv=s->vbat_mv;
     v.source=s->source;
     if (s->guard.limit_reason) {
@@ -379,7 +422,9 @@ DeskBatteryView bat_view(const BatSample *s,uint64_t age)
         v.percent=s->guard.percent;
     }
     if (s->power) v.input_mv=s->vbus_mv;
-    if (s->reg[FAULT]&0x7f) v.state=DESK_BATTERY_FAULT;
+    if (s->cell_state==DESK_CELL_ABSENT)
+        v.state=(s->reg[FAULT]&0x78) || s->guard.unsafe ? DESK_BATTERY_FAULT : DESK_BATTERY_EXTERNAL;
+    else if (s->reg[FAULT]&0x7f) v.state=DESK_BATTERY_FAULT;
     else if (!s->power) v.state=s->source==DESK_POWER_DATA?DESK_BATTERY_EXTERNAL:
         (s->guard.limit_reason && s->source==DESK_POWER_UNKNOWN?DESK_BATTERY_UNKNOWN:DESK_BATTERY_ONLY);
     else if (charging(s)) {
@@ -399,11 +444,13 @@ cJSON *bat_snapshot(const BatSample *s,uint64_t age)
         cJSON_AddStringToObject(out,"mode","high-power");
         cJSON_AddNumberToObject(out,"targetChargeMa",BAT_TARGET_MA);
     }
+    DeskBatteryView v=bat_view(s,age);
+    cJSON_AddStringToObject(out,"cellState",v.cell_state==DESK_CELL_PRESENT?"present":
+        v.cell_state==DESK_CELL_ABSENT?"absent":"unknown");
     cJSON_AddBoolToObject(out,"present",s->present);
     cJSON_AddBoolToObject(out,"fresh",fresh);
     cJSON_AddStringToObject(out,"reason",s->fresh && !fresh?"stale":(s->reason?s->reason:"not-fitted"));
     if (s->present || s->reason) {
-        DeskBatteryView v=bat_view(s,age);
         cJSON_AddStringToObject(out,"source",bat_source_name(v.source));
         cJSON_AddNumberToObject(out,"brightnessCap",v.brightness_cap);
         cJSON_AddStringToObject(out,"limitReason",v.limit_reason);
@@ -418,7 +465,7 @@ cJSON *bat_snapshot(const BatSample *s,uint64_t age)
         else if (v.temp_estimated) cJSON_AddNumberToObject(out,"ntcEstimatedC",v.temperature_dc/10.0);
         if (fresh && s->guard.limit_reason) {
             static const char *const ntc[]={"normal","cool","warm","cold","hot","invalid"};
-            cJSON_AddStringToObject(out,"ntcStatus",ntc[s->ntc]);
+            if (v.cell_state!=DESK_CELL_ABSENT) cJSON_AddStringToObject(out,"ntcStatus",ntc[s->ntc]);
             cJSON_AddBoolToObject(out,"thermalRegulation",s->reg[STATUS]&2);
             cJSON_AddBoolToObject(out,"voltageLimited",s->power && (s->reg[DPM]&64));
             cJSON_AddBoolToObject(out,"powerRestricted",s->guard.derate);
@@ -432,7 +479,7 @@ cJSON *bat_snapshot(const BatSample *s,uint64_t age)
     cJSON_AddBoolToObject(out,"powerConnected",s->power);
     cJSON_AddBoolToObject(out,"charging",charging(s));
     cJSON_AddBoolToObject(out,"chargeComplete",s->power && s->phase==3);
-    cJSON_AddNumberToObject(out,"batteryMv",s->vbat_mv);
+    if (v.cell_state!=DESK_CELL_ABSENT) cJSON_AddNumberToObject(out,"batteryMv",s->vbat_mv);
     cJSON_AddNumberToObject(out,"tsCode",s->reg[TS]);
     cJSON_AddNumberToObject(out,"fault",s->reg[FAULT]);
     cJSON_AddNumberToObject(out,"latchedFault",s->history);

@@ -10,6 +10,8 @@ typedef enum {
 typedef enum {
     DESK_POWER_UNKNOWN, DESK_POWER_BATTERY, DESK_POWER_DATA, DESK_POWER_POWER, DESK_POWER_BOTH
 } DeskPowerSource;
+/* Charger identity and battery pack presence are independent on V2. */
+typedef enum { DESK_CELL_UNKNOWN, DESK_CELL_PRESENT, DESK_CELL_ABSENT } DeskCellState;
 #define DESK_BATTERY_TEMP_UNKNOWN (-1000)
 typedef struct {
     DeskBatteryState state;
@@ -20,6 +22,7 @@ typedef struct {
     int temp_estimated, input_limit_ma, charge_limit_ma;
     DeskPowerSource source;
     const char *limit_reason;
+    DeskCellState cell_state;
 } DeskBatteryView;
 /* No bus access or allocations on the rendering thread. */
 DeskBatteryView desk_battery_view(void);

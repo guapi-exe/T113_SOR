@@ -99,26 +99,34 @@ static int center_touch(Desk *d,const char *phase,double x,double y,uint64_t now
         double left=dj_num(a,"x",0),w=dj_num(a,"width",0),cy=dj_num(a,"y",0)+dj_num(a,"height",0)/2;
         if(w<=0)continue;
         if(down){
-            if(x<left-16*scale||x>left+w+16*scale||fabs(y-cy)>35*scale)continue;
-            if(volume&&!desk_speaker_level(-1,&h->volume,err)){
+            /* 19 units separate each end from the adjacent +/- button. */
+            if(x<left-18*scale||x>left+w+18*scale||fabs(y-cy)>40*scale)continue;
+            if(volume&&!speaker_start(d,err)){
                 snprintf(u->message,sizeof u->message,"音量不可用");return desk_render(d,err);
             }
             u->level=volume?2:1;u->level_start=volume?h->volume:brightness(d);
-            h->pressed=d->touch_navigation=1;h->gesture=0;u->confirm=0;*u->message=0;
+            if(!volume){h->slider_cap=brightness_cap();h->slider_source=(int)desk_battery_view().source;}
+            h->pressed=d->touch_navigation=1;h->gesture=0;h->down_ms=now;u->confirm=0;*u->message=0;
         }else if(u->level!=(volume?2:1))continue;
-        int low=volume?0:5,n=clamp(low+(int)lround((x-left)*(100-low)/w),low,100);
+        if(!volume&&(h->slider_cap!=brightness_cap()||h->slider_source!=(int)desk_battery_view().source)){
+            center_cancel_level(d,u);return desk_render(d,err);
+        }
+        int low=volume?0:5,n=clamp(low+(int)lround((x-left)*(100-low)/w),low,volume?100:brightness_cap());
         int prev=volume?h->volume:brightness(d);
-        if(volume&&prev!=n&&!set_speaker_volume(d,n,err)){
+        if(volume&&!speaker_preview(d,1,n,err)){
             center_cancel_level(d,u);snprintf(u->message,sizeof u->message,"音量不可用");return desk_render(d,err);
         }
-        if(volume)n=h->volume;else h->brightness=n;
+        if(!volume)h->brightness=n;
         desk_display_input_at(d,now,time(NULL));
         if(!up){
-            if(prev==n)return 1;
-            return desk_renderer_slider(d,id,volume?"center-volume-value":"center-light-value",(n-low)/(100.-low),n,err);
+            if(volume||prev==n)return 1;
+            return desk_renderer_slider(d,"center-light-slider","center-light-value",(n-low)/(100.-low),n,err);
         }
         int start=u->level_start;h->pressed=h->gesture=h->brightness=u->level=0;
-        if(start==n)return desk_render(d,err);
+        if((volume?start:brightness(d))==n){
+            if(!volume)desk_display_poll(d);
+            return desk_render(d,err);
+        }
         if(save_field(d,volume?"speakerVolume":"brightness",cJSON_CreateNumber(n),err))return 1;
         if(d->settings_ui==u){u->level=volume?2:1;center_cancel_level(d,u);snprintf(u->message,sizeof u->message,"保存失败");}
         return desk_render(d,err);
@@ -139,9 +147,11 @@ static void center_level(SettingsCanvas *v,Box b,int volume,int percent){
         svg_icon(&v->c,i?"plus":"minus",(Box){x-11,cy-11,22,22},v->fg);
         ui_hit(v,volume?(i?"speakerVolume-plus":"speakerVolume-minus"):(i?"brightness-plus":"brightness-minus"),(Box){x-31,cy-33,62,66});
     }
-    cJSON *n=node(&v->c,"progress",volume?"center-volume-slider":"center-light-slider",(Box){b.x+97,cy-5,b.w-194,10},v->fg);
+    Box track={b.x+97,cy-5,b.w-194,10};
+    cJSON *n=node(&v->c,"progress",volume?"center-volume-slider":"center-light-slider",track,v->fg);
     cJSON_AddNumberToObject(n,"value",(percent-base)/(100.-base));cJSON_AddStringToObject(n,"background",v->fill);
     cJSON_AddNumberToObject(n,"radius",5*v->c.scale);cJSON_AddNumberToObject(n,"knobRadius",13*v->c.scale);
+    if(!volume)slider_cap_tail(&v->c,track,brightness_cap(),"center-light-disabled",v->panel);
 }
 static void center_tile(SettingsCanvas *v,Box b,const char *id,const char *icon,const char *name,const char *sub,int state){
     rect(&v->c,b,18,v->panel);
@@ -167,8 +177,8 @@ static void control_scene(Desk *d,SettingsCanvas *v){
     center_level(v,(Box){28,top,tall?968:477,hh},0,brightness(d));
     if(u->battery.state!=DESK_BATTERY_NONE){
         char label[48];
-        if(power_limited(&u->battery)&&u->battery.brightness_effective>=0)
-            snprintf(label,sizeof label,"实际 %d%%  ›",u->battery.brightness_effective);
+        if(power_limited(&u->battery))
+            snprintf(label,sizeof label,"上限 %d%%  ›",u->battery.brightness_cap);
         else strcpy(label,"电池管理  ›");
         ui_button(v,"battery",(Box){222,top+hh/4-25,134,50},label,0);
     }

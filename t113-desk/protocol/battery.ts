@@ -1,9 +1,10 @@
 /** Read-only GET /v1/battery. Source is a selected electrical path, not a USB charger type. */
 export type BatterySource = 'unknown' | 'battery' | 'data' | 'power' | 'both';
-export type PowerLimitReason = 'none' | 'startup' | 'data-only' | 'unknown' | 'sag' |
+export type PowerLimitReason = 'none' | 'startup' | 'battery-only' | 'data-only' | 'unknown' | 'sag' |
   'critical-battery' | 'low-battery' | 'hot' | 'cold' | 'warm' | 'charger-fault' | 'sensor-fault';
 export interface BatteryStatus {
   present: boolean; // Charger IC identified, not proof a battery pack is installed.
+  cellState?: 'unknown' | 'present' | 'absent';
   fresh: boolean;
   reason: string;
   mode?: 'high-power';

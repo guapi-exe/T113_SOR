@@ -7,6 +7,42 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "../src/tv_gain.h"
+
+static double output_db(int raw){
+    return (raw-160)*.75+(TV_HP_LEVEL-7)*6.0+(TV_DIGITAL_LEVEL-63)*1.16;
+}
+static void cast_volume_curve(void){
+    assert(TV_HP_LEVEL>=0&&TV_HP_LEVEL<=6&&TV_DIGITAL_LEVEL<=63);
+    assert(tv_gain_target(134,197)==tv_gain_target(100,100));
+    assert(!tv_gain_target(-20,65)&&!tv_gain_target(25,-1));
+    for(int a=0;a<=100;++a){
+        int last=0;
+        for(int b=0;b<=100;++b){
+            int t=tv_gain_target(a,b);
+            assert((t==0)==(!a||!b));
+            assert(t>=last&&t<=159&&t==tv_gain_target(b,a));
+            if(t)assert(output_db(t)<=-6.75);
+            last=t;
+        }
+    }
+    /* The original two squared sliders at 63/34 cut a speech track by 39 dB. */
+    assert(fabs(output_db(tv_gain_target(63,34))+13.5)<0.4);
+    assert(fabs(output_db(tv_gain_target(50,50))-output_db(tv_gain_target(100,100))+6.0)<0.4);
+    assert(output_db(tv_gain_target(100,1))<-65.0);
+    assert(output_db(tv_gain_target(100,10))<=-35.0);
+    int t=tv_gain_target(100,100),value=TV_DAC_QUIET;
+    assert(tv_gain_step(value,t,0)==value);
+    for(int ms=0;ms<200&&value<t;ms+=10){
+        int next=tv_gain_step(value,t,10);
+        assert(next>value&&next<=t&&next-value<=5);
+        value=next;
+    }
+    assert(value==t&&tv_gain_step(value,0,1)==0);
+    assert(tv_gain_step(1,t,900)<12);
+    printf("T113 TV: 10201 gain pairs, ceiling %.2f dB, 63/34 %.2f dB\n",output_db(t),output_db(tv_gain_target(63,34)));
+}
+
 static void spectrum_equivalence(void){
     const double frequencies[]={80,160,315,630,1250,2500,5000,10000};
     const unsigned counts[]={32,100,512};int16_t samples[1024];unsigned c,j,i,channel;
@@ -30,6 +66,7 @@ static void spectrum_equivalence(void){
 }
 int main(int argc,char **argv){
     Desk d={0},reopened={0};char error[DESK_ERR],path[DESK_PATH],*before,*after;cJSON *config,*status;
+    cast_volume_curve();
     spectrum_equivalence();assert(argc==2);assert(desk_mkdir(argv[1]));snprintf(d.state_dir,sizeof(d.state_dir),"%s",argv[1]);d.data=desk_default_data();desk_audio_load(&d);
     config=dj_parse("{\"enabled\":false,\"device\":\"default\",\"channel\":1,\"gain\":2.5}");
     assert(desk_audio_save(&d,config,error));assert(d.audio_channel==1&&d.audio_gain==2.5&&!d.audio_enabled);

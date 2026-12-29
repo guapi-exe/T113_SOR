@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Stage/relink inside the HTTPS task directory; read existing SDK/source only.
 set -euo pipefail
-task_root=${1:-/home/guapi/Desktop/T113S3/t113-desk-build/https}
+task_root=${1:-$HOME/T113S3/t113-desk-build/https}
 task_root=$(realpath -m "$task_root")
-case "$task_root" in /home/guapi/Desktop/T113S3/t113-desk-build/https) ;; *) exit 2;; esac
-task_sdk=${TINA_SDK:-/home/guapi/Desktop/T113S3/Tina-Linux}
-task_source=/home/guapi/Desktop/T113S3/t113-desk-build/src
+case "$task_root" in "$HOME/T113S3/t113-desk-build/https") ;; *) exit 2;; esac
+task_sdk=${TINA_SDK:-$HOME/T113S3/Tina-Linux}
+task_source="$HOME/T113S3/t113-desk-build/src"
 export TINA_SDK="$task_sdk"
 export STAGING_DIR="$task_sdk/out/t113-100ask/staging_dir"
 task_project="$task_root/project"

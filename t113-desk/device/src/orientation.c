@@ -25,13 +25,21 @@ int desk_rotation(const Desk *d){return d->orientation.initialized?d->orientatio
 void desk_rotation_inverse(int deg,double *x,double *y){double u=*x,v=*y;
     if(deg==90){*x=v;*y=1-u;}else if(deg==180){*x=1-u;*y=1-v;}else if(deg==270){*x=1-v;*y=u;}
 }
-static int desired(const Desk *d){
-    const DeskOrientation *o=&d->orientation;
+static int stable_pose(const DeskOrientation *o,uint64_t now){
+    return o->valid&&o->samples>=5&&o->candidate==o->stable&&o->sample.at-o->since>=500&&
+           now>=o->sample.at&&now-o->sample.at<1000;
+}
+int desk_orientation_target(const DeskOrientation *o,int mirroring,uint64_t now){
     if(!o->enabled)return o->locked;
     int candidate=o->valid?wrap(o->sense*(o->stable-o->reference)):o->locked;
-    /* Filter in calibrated display coordinates. A side or flat resting pose must
-     * not undo a half-turn, and a held touch must finish on its original frame. */
-    return o->landscape_only&&(!o->valid||!horizontal(candidate))?o->last_horizontal:candidate;
+    if(!o->landscape_only)return candidate;
+    if(!o->valid)return o->last_horizontal;
+    if(horizontal(candidate))return candidate;
+    /* A quarter turn never changes the saved desktop preference. Require
+     * fresh gravity when starting a mirror: an old side pose may have been
+     * followed by a flat rest. Hold the applied angle during movement. */
+    if(!mirroring)return o->last_horizontal;
+    return stable_pose(o,now)?candidate:o->applied;
 }
 static cJSON *prefs(const DeskOrientation *o){cJSON *v=cJSON_CreateObject();
     cJSON_AddBoolToObject(v,"automatic",o->enabled);cJSON_AddBoolToObject(v,"landscapeOnly",o->landscape_only);cJSON_AddBoolToObject(v,"secondary",o->secondary);
@@ -63,7 +71,7 @@ int desk_orientation_poll(Desk *d,uint64_t now){
     DeskAccel a;if(!d->headless&&now>=o->last){o->last=now+50;
         if(desk_touch_accel(d,&a)&&a.at<=now&&now-a.at<=320)desk_orientation_feed(o,a);
     }
-    int next=desired(d);
+    int next=desk_orientation_target(o,d->cast_avc||desk_tv_mirroring(d),now);
     if(o->applied==next||d->orientation_contact||d->home.pressed)return 0;
     o->applied=next;if(horizontal(next))o->last_horizontal=next;
     /* Rebuild the logical canvas; the bounded raster cache is keyed by angle. */
@@ -72,7 +80,7 @@ int desk_orientation_poll(Desk *d,uint64_t now){
 cJSON *desk_orientation_status(const Desk *d){const DeskOrientation *o=&d->orientation;uint64_t now=desk_millis();
     cJSON *v=prefs(o);int fresh=o->sample.at&&now>=o->sample.at&&now-o->sample.at<1000;
     cJSON_AddNumberToObject(v,"degrees",desk_rotation(d));cJSON_AddBoolToObject(v,"available",fresh);
-    cJSON_AddBoolToObject(v,"stable",fresh&&o->valid&&o->samples>=5&&o->candidate==o->stable&&o->sample.at-o->since>=500);
+    cJSON_AddBoolToObject(v,"stable",stable_pose(o,now));
     if(fresh){int xyz[]={o->sample.x,o->sample.y,o->sample.z};cJSON_AddItemToObject(v,"accelMg",cJSON_CreateIntArray(xyz,3));}
     return v;
 }

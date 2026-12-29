@@ -4,6 +4,7 @@
 enum { UI_DISPLAY,UI_DESKTOP,UI_SAVER,UI_STREAM,UI_WIFI,UI_JOIN,UI_WELCOME,UI_GUIDE,UI_PAIR,UI_CHECK,UI_COLORS,UI_RECOVERY,UI_ERASE,UI_CONFIRM,UI_CONTROL,UI_NOTICES,UI_ZONES,UI_SLEEP_WINDOW,UI_TOUCH_TEST,UI_DIRECT,UI_BATTERY,UI_SKIN,UI_GRID };
 typedef struct {
     int page,direct_from,network_page,network_from,editing,manual,shift,symbol,confirm;
+    int lan_online;
     int wizard,safe,check_from,sheet,color,paired;
     unsigned notices_seen,notice_anchor,expanded;
     /* Preserve the rendered filter set across refreshes while Clear is armed. */
@@ -159,7 +160,9 @@ static void ui_network(Desk *d,SettingsUI *u,SettingsCanvas *v){
     rect(&v->c,(Box){28,84,968,108},17,v->panel);
     svg_icon(&v->c,"wifi",(Box){55,118,40,40},*w->current?v->ok:v->muted);
     ui_text(v,"wifi-current",(Box){114,92,650,49},*w->current?w->current:"未连接",25,v->fg);
-    ui_text(v,"wifi-address",(Box){114,139,680,36},*w->address?w->address:*w->current?"正在获取地址":"选择附近网络或手动添加",19,v->muted);
+    u->lan_online=!strcmp(d->lan.station,w->current)&&desk_lan_recent(&d->lan,w->address,desk_millis());
+    if(*w->address)snprintf(s,sizeof s,"%s   ·   %s",w->address,u->lan_online?"电脑已连接":"等待电脑连接");
+    ui_text(v,"wifi-address",(Box){114,139,640,36},*w->address?s:*w->current?"正在获取地址":"选择附近网络或手动添加",19,v->muted);
     if(w->rssi<0)snprintf(s,sizeof(s),"%d dBm",w->rssi);else snprintf(s,sizeof(s),"%s",*w->address?"已连接":"");
     ui_label(&v->c,NULL,(Box){768,105,197,62},s,21,v->muted,"right");
     snprintf(s,sizeof(s),"附近网络    %d",w->count);ui_text(v,"wifi-count",(Box){36,197,360,49},s,21,v->muted);
@@ -172,7 +175,8 @@ static void ui_network(Desk *d,SettingsUI *u,SettingsCanvas *v){
         if(i)rect(&v->c,(Box){58,y,908,1},0,v->line);
         int active=a->saved>=0&&a->saved==w->current_id&&!strcmp(w->current,a->name);
         ui_text(v,id,(Box){55,y,474,pitch},a->name,22,active?v->ok:v->fg);
-        ui_text(v,NULL,(Box){550,y,220,pitch},active?"已连接":a->secure==NET_OTHER?"暂不支持":a->saved>=0?"已保存":a->secure?"WPA / WPA2":"开放",18,v->muted);
+        int known=!active&&a->saved>=0&&a->secure!=NET_OTHER&&!strcmp(a->name,d->lan.last_good);
+        ui_text(v,NULL,(Box){550,y,220,pitch},active?"已连接":known?"上次连通电脑":a->secure==NET_OTHER?"暂不支持":a->saved>=0?"已保存":a->secure?"WPA / WPA2":"开放",18,known?v->ok:v->muted);
         snprintf(s,sizeof(s),"%d dBm",a->dbm);
         ui_label(&v->c,NULL,(Box){780,y,145,pitch},s,19,v->muted,"right");
         if(!active&&a->secure!=NET_OTHER){ui_text(v,NULL,(Box){946,y,36,pitch},"›",25,v->muted);if(!scanning)ui_hit(v,id,(Box){32,y,960,pitch});}
@@ -238,7 +242,7 @@ static int ui_battery_open(Desk *d,char *err){
     u->battery_from=from;u->battery_focus=d->home.option;
     ui_page(d,UI_BATTERY);return desk_render(d,err);
 }
-static int ui_power_page(int page){return page==UI_DISPLAY||page==UI_CONTROL||page==UI_BATTERY;}
+static int ui_power_page(int page){return page==UI_DISPLAY||page==UI_CONTROL||page==UI_BATTERY||page==UI_GUIDE;}
 cJSON *desk_ui_scene(Desk *d){
     SettingsUI *u=d->settings_ui;double scale=d->width/1024.;int dark=strcmp(dj_str(d->settings,"theme","dark"),"light")!=0;
     cJSON *scene=cJSON_CreateObject();SettingsCanvas v={.scene=scene,.dark=dark,.height=(int)lround(d->height/scale),
@@ -348,7 +352,11 @@ int desk_ui_refresh(Desk *d,uint64_t now){
     if(u->page==UI_NOTICES&&u->notices_seen!=d->notice_revision&&!d->home.pressed&&!d->scroll.coasting)return 1;
     if(u->page!=UI_WIFI&&!u->wifi.joining)return 0;
     int update=wifi_tick(&u->wifi,now);
-    if(update==2)ui_page(d,UI_WIFI);
+    if(update==2){
+        desk_lan_observe(&d->lan,u->wifi.current,u->wifi.address);
+        ui_page(d,UI_WIFI);
+    }
+    if(u->page==UI_WIFI&&u->lan_online!=(!strcmp(u->wifi.current,d->lan.station)&&desk_lan_recent(&d->lan,u->wifi.address,now)))return 1;
     return update;
 }
 static void ui_network_action(Desk *d,SettingsUI *u,const char *id){
@@ -360,9 +368,9 @@ static void ui_network_action(Desk *d,SettingsUI *u,const char *id){
         if(index>=w->count)return;
         wifi_detach(w);wifi_clear(w);w->target=index>=0?w->list[index]:(Network){.secure=NET_PSK,.saved=-1};
         u->editing=!u->manual;u->symbol=u->shift=0;ui_page(d,UI_JOIN);
-        if(w->target.saved>=0)wifi_join(w);
+        if(w->target.saved>=0){desk_lan_reset(&d->lan);wifi_join(w);}
     }else if(!strcmp(id,"scan")){ui_reset_scroll(d,"nearby");wifi_scan(w);}
-    else if(!strcmp(id,"join")||!strcmp(id,"join-key")){wifi_join(w);d->home.option=0;}
+    else if(!strcmp(id,"join")||!strcmp(id,"join-key")){desk_lan_reset(&d->lan);wifi_join(w);d->home.option=0;}
     else if(!strcmp(id,"ssid"))u->editing=0;
     else if(!strcmp(id,"password"))u->editing=1;
     else if(!strcmp(id,"security")){w->target.secure=!w->target.secure;wifi_clear(w);u->editing=w->target.secure;}
@@ -461,7 +469,10 @@ int desk_ui_action(Desk *d,const char *id,char *err){
         cJSON *next=dj_clone(d->settings),*idle=dj_get(next,"idleClock"),*mirror=dj_get(next,"secondaryDisplay");
         int n=clamp(id[strlen(id)-1]-'0',0,2),step=strstr(id,"-minus")?-1:1;
         if(u->page==UI_SKIN&&!strncmp(id,"skin-",5))ui_skin_change(next,id,n,step);
-        else if(!strncmp(id,"brightness-",11))ui_change(next,"brightness",50,5*step,5,100);
+        else if(!strncmp(id,"brightness-",11)){
+            int current=brightness(d),value=clamp(current+5*step,5,brightness_cap());
+            if(value!=current)dj_set(next,"brightness",cJSON_CreateNumber(value));
+        }
         else if(!strncmp(id,"speakerVolume-",14))ui_change(next,"speakerVolume",d->home.volume<0?50:d->home.volume,5*step,0,100);
         else if(!strncmp(id,"idleLevel-",10))ui_change(idle,"brightness",8,step,1,30);
         else if(!strncmp(id,"idleSeconds-",12))ui_change(idle,"idleSeconds",300,30*step,15,86400);

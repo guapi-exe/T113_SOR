@@ -96,22 +96,22 @@ end
 local function load(n) return n and string.format("%.2f",n) or "—" end
 local function compute(d,a,x,y,w,h,mem)
  local p=d.p;local k=mem and "memory" or "cpu"
- local value=a[k];local c=ink(a,value,d.metricInk[mem and 2 or 1],p)
+ local value=a[k];local c=unavailable(a) and p.muted or d.metricInk[mem and 2 or 1]
  local vals=a[mem and "memoryHistory" or "history"]
  local title=mem and "内存" or "CPU"
  local meta=mem and capacity(a.ramGiB) or (a.cores and a.cores.." 逻辑核" or "")
  d.box(k.."-panel",x,y,w,h)
  x=x+22;w=w-44
  d.section(k,x,y+16,w,mem and "memory-stick" or "cpu",title,c,meta)
- d.text(k.."-value",x,y+53,w*.57,61,ui.pct(value),42)
- if not d.low then d.text(k.."-high",x+w*.53,y+68,w*.47,40,"峰值  "..ui.pct(bounds(vals)),16,p.muted,"right") end
+ d.text(k.."-value",x,y+53,w*.53,61,ui.pct(value),42,ink(a,value,p.fg,p))
+ if not d.low then d.text(k.."-high",x+w*.54,y+68,w*.46,40,"峰值  "..ui.pct(bounds(vals)),16,p.muted,"right") end
  trend(d,k.."-samples",x,y+123,w,h-(d.high and 180 or 149),vals,c,100)
  if not d.high then return end
  if mem then
-  d.text(k.."-used",x,y+h-46,w*.55,36,"已用  "..capacity(a.ramGiB and a.availableGiB and a.ramGiB-a.availableGiB),16,p.muted)
+  d.text(k.."-used",x,y+h-46,w*.49,36,"已用  "..capacity(a.ramGiB and a.availableGiB and a.ramGiB-a.availableGiB),16,p.muted)
   d.text(k.."-free",x+w*.51,y+h-46,w*.49,36,"可用  "..capacity(a.availableGiB),16,p.muted,"right")
  else
-  d.text(k.."-interval",x,y+h-46,w*.45,36,"负载  1 / 5 / 15 分",15,p.muted)
+  d.text(k.."-interval",x,y+h-46,w*.41,36,w<330 and "负载 1/5/15 分" or "负载  1 / 5 / 15 分",15,p.muted)
   d.text(k.."-load",x+w*.42,y+h-46,w*.58,36,load(a.load1).." / "..load(a.load5).." / "..load(a.load15),16,p.fg,"right")
  end
 end
@@ -121,9 +121,9 @@ local function disk(d,a,x,y,w,h)
  x=x+22;w=w-44
  d.section("disk",x,y+16,w,"hard-drive","磁盘空间",c,a.mount or "/")
  d.text("disk-value",x,y+55,w*.5,60,ui.pct(a.disk),42)
- d.text("disk-total",x+w*.46,y+68,w*.54,40,"共  "..capacity(a.diskGiB),16,p.muted,"right")
+ d.text("disk-total",x+w*.51,y+68,w*.49,40,"共  "..capacity(a.diskGiB),16,p.muted,"right")
  if d.high and h>324 then
-  d.text("disk-usage-label",x,y+h*.5-38,w*.58,28,"空间使用率",16,p.muted)
+  d.text("disk-usage-label",x,y+h*.5-38,w*.49,28,"空间使用率",16,p.muted)
   d.text("disk-avail-percent",x+w*.5,y+h*.5-38,w*.5,28,a.disk and "剩余 "..ui.pct(100-a.disk) or "—",16,p.muted,"right")
  end
  d.meter("disk-meter",x,y+h*.5,w,a.disk,c,13)
@@ -131,7 +131,7 @@ local function disk(d,a,x,y,w,h)
  for i,item in ipairs({{"已用及保留",used,c},{"可用",a.freeGiB,p.muted}}) do
   local k="storage-"..i;local ty=y+h*.61+(i-1)*h*.17
   d.dot(k.."-dot",x+6,ty+17,9,item[3])
-  d.text(k.."-name",x+22,ty,w*.55,34,item[1],17,p.muted)
+  d.text(k.."-name",x+22,ty,w*.5-24,34,item[1],17,p.muted)
   d.text(k.."-amount",x+w*.5,ty,w*.5,34,capacity(item[2]),19,p.fg,"right")
  end
 end
@@ -144,7 +144,7 @@ local function network(d,a,x,y,w,h)
  for i,m in ipairs({{"rx","arrow-down","接收",p.good},{"tx","arrow-up","发送",p.info}}) do
   local top=y+54+block*(i-1);local vals=a[m[1].."History"];local c=unavailable(a) and p.muted or m[4]
   d.icon(m[1].."-icon",x,top+6,19,m[2],c)
-  d.text(m[1].."-name",x+25,top,76,32,m[3],17,p.muted)
+  d.text(m[1].."-name",x+25,top,60,32,m[3],17,p.muted)
   d.text(m[1].."-rate",x+88,top,w-88,32,rate(a[m[1].."Bps"]),21,p.fg,"right")
   trend(d,m[1].."-samples",x,top+40,w,block-53,vals,c,math.max(1,bounds(vals) or 0)*1.05)
  end
@@ -194,11 +194,16 @@ local function preview(ctx,items,status,alerts)
   for i,m in ipairs(metrics(a)) do
    local x=stack and 20 or 20+(i-1)*col;local top=y+44+(stack and (i-1)*pitch or 0)
    local width=stack and w-40 or col-14;local c=ink(a,m[2],m[3],p)
-   d.txt("name"..i,x,top,width,25,m[1],16,p.sub)
-   d.txt("val"..i,x,top+25,width,46,ui.pct(m[2]),34,ink(a,m[2],m.text,p))
+   -- A meter below the value needs 82 units plus a gap before the next row.
+   local plot=stack and d.high and m[4] and #m[4]>1
+   local side=stack and (plot or pitch<90)
+   local labelWidth=side and 136 or width
+   d.txt("name"..i,x,top,labelWidth,25,m[1],16,p.sub)
+   d.txt("val"..i,x,top+25,labelWidth,46,ui.pct(m[2]),34,ink(a,m[2],m.text,p))
    if not d.low then
-    if stack and d.high and m[4] and #m[4]>1 then
+    if plot then
      DSC.trend(d.put,"plot"..i,x+146,top+5,width-146,pitch-33,m[4],c,{min=0,max=100,limit=3})
+    elseif m[2] and side then d.meter("meter"..i,x+146,top+43,width-146,m[2]/100,c,7)
     elseif m[2] then d.meter("meter"..i,x,top+75,width,m[2]/100,c,7) end
    end
   end
@@ -290,26 +295,32 @@ local function overview(d,a,id,x,y,w,h)
   d.text(k.."-retry",x,y+h*.40+71,w,28,a.age and "上次成功  "..ui.age(a.age) or "等待有效样本",15,p.muted)
  else
   local colors=d.metricInk
-  local cpuInk=ink(a,a.cpu,colors[1],p)
   local cols={{"CPU",a.cpu,colors[1]},{"内存",a.memory,colors[2]},{"磁盘",a.disk,colors[3]}}
   local col=(w+14)/3
   for i,m in ipairs(cols) do
    local xx=x+(i-1)*col;local cid=k.."-metric-"..i
-   d.text(cid,xx,y+65,col-12,26,m[1],15,p.muted)
-   d.text(cid.."-value",xx,y+91,col-9,40,ui.pct(m[2]),tight and 25 or 29,ink(a,m[2],p.fg,p))
-   if not d.low then d.meter(cid.."-bar",xx,y+140,col-14,m[2],ink(a,m[2],m[3],p),5) end
+   d.text(cid,xx,y+58,col-12,26,m[1],15,p.muted)
+   d.text(cid.."-value",xx,y+84,col-9,40,ui.pct(m[2]),tight and 25 or 29,ink(a,m[2],p.fg,p))
+   if not d.low then d.meter(cid.."-bar",xx,y+127,col-14,m[2],ink(a,m[2],m[3],p),5) end
   end
-  if d.low then
-   miniPlot(d,k.."-cpu",x,y+148,w,h-213,a.history,cpuInk)
-  elseif h>=360 and d.high then
-   local top=y+208;local th=h-338
-   d.text(k.."-sample",x,top-44,w*.59,36,"CPU 趋势",16,p.muted)
-   d.text(k.."-peak",x+w*.52,top-44,w*.48,36,"峰值  "..ui.pct(bounds(a.history)),16,p.muted,"right")
-   trend(d,k.."-cpu",x,top,w,th,a.history,cpuInk,100)
+  local rates=h>=360 and d.high
+  local top=d.low and 127 or h<280 and 138 or 147
+  local chartW=(w-20)/2;local chartH=h-top-(rates and 155 or 99)
+  for i,key in ipairs({"cpu","memory"}) do
+   local cid=k.."-"..key;local left=x+(i-1)*(chartW+20)
+   local history=a[i==1 and "history" or "memoryHistory"]
+   local label=cols[i][1].." 趋势"
+   if rates and chartW>=200 then label=label.."    峰值 "..ui.pct(bounds(history)) end
+   d.text(cid.."-label",left,y+top,chartW,26,label,15,colors[i])
+   if rates then trend(d,cid,left,y+top+33,chartW,chartH,history,colors[i],100)
+   elseif history and #history>1 then d.plot(cid,left,y+top+33,chartW,chartH,history,colors[i],0,100,true)
+   else d.text(cid.."-pending",left,y+top+30,chartW,chartH,history and #history>0 and "等待采样" or "暂无采样",14,p.muted,"center") end
+  end
+  if rates then
    local row=y+h-111
    d.icon(k.."-rx",x,row+9,20,"arrow-down",p.good);d.text(k.."-down",x+28,row,w*.5-30,40,rate(a.rxBps),18)
    d.icon(k.."-tx",x+w*.5,row+9,20,"arrow-up",p.info);d.text(k.."-up",x+w*.5+28,row,w*.5-28,40,rate(a.txBps),18)
-  else miniPlot(d,k.."-cpu",x,y+169,w,h-235,a.history,cpuInk) end
+  end
  end
  d.line(k.."-divider",x,y+h-50,w)
  if d.high then d.text(k.."-via",x,y+h-46,w*.59,40,(a.via or "Exporter").."   "..(a.mount or "/"),15,p.muted) end
@@ -325,7 +336,8 @@ local function fleet(ctx,d,items,alerts)
  d.tabs({"全部主机  "..#items,"需关注  "..alerts},tab)
  if #shown==0 then return d.empty("暂时没有异常","主机断开或使用率达到 90% 时会列在这里","check") end
  if #shown>size and d.canScroll then
-  local cols=d.portrait and 2 or 3;local gap=14;local pitch=d.portrait and 302 or 278
+  -- Two complete landscape rows with one buffered row keep the dual plots under 256 nodes.
+  local cols=d.portrait and 2 or 3;local gap=14;local pitch=d.portrait and 302 or 300
   local width=(w-56-gap*(cols-1))/cols
   local first,last,y=d.window("hosts-"..tab,84,h-172,math.ceil(#shown/cols),pitch,gap,d.portrait and 5 or 3)
   for row=first,last do
@@ -363,8 +375,8 @@ local function render(ctx)
  local selected=items[st.host or 0]
  if selected and st.name~=selected.name then selected=nil end
  local a=not d.small and (#items==1 and items[1] or selected)
- local status=#items==0 and "未添加" or online.." / "..#items.." 在线"
- if alerts>0 then status=status.."  ·  "..alerts.." 需关注" end
+ local status=#items==0 and "未添加" or online..(d.small and "/" or " / ")..#items.." 在线"
+ if alerts>0 then status=status..(d.small and " · " or "  ·  ")..alerts.." 需关注" end
  if d.small and DSC then return preview(ctx,items,status,alerts) end
  local mode=DSC and DSC.density and DSC.density(ctx) or (ctx.settings or {}).dscDensity or "detailed";d.low=mode=="compact";d.high=mode=="detailed"
  d.title("服务器与 NAS",a and (a.via or "Exporter").."   ·   "..(a.mount or "/") or status,alerts>0 and not a and p.warn or p.muted,#items>0,"server",a and #items>1 and "fleet" or nil)
@@ -384,13 +396,13 @@ local function render(ctx)
  local bottom=h-26
  local y=154
  d.dot("health",35,107,12,health(a,p))
- d.text("host",55,80,w*.49,52,a.name,28)
+ d.text("host",55,79,w*.50-60,50,a.name,28)
  d.text("updated",w*.58,85,w*.42-28,42,freshness(a),17,health(a,p),"right")
  local up=a.uptime and "运行 "..ui.elapsed(a.uptime) or ""
  if unavailable(a) then up=a.age and "上次成功  "..ui.age(a.age) or "" end
- d.text("sample-window",w*.50,118,w*.50-28,29,up,15,p.muted,"right")
+ d.text("sample-window",w*.50,121,w*.50-28,29,up,15,p.muted,"right")
  local samples=math.max(#(a.history or {}),#(a.memoryHistory or {}),#(a.rxHistory or {}))
- if d.high then d.text("samples",28,118,w*.48-28,29,samples>0 and "最近 "..samples.." 次采样" or (a.age and "等待下一次采样" or ""),15,p.muted) end
+ if d.high then d.text("samples",28,123,w*.48-28,29,samples>0 and "最近 "..samples.." 次采样" or (a.age and "等待下一次采样" or ""),15,p.muted) end
  if not a.age and not a.cpu and not a.memory and not a.disk and not a.rxBps and not a.txBps then
   local failed=unavailable(a)
   return d.empty(failed and "暂时无法读取主机" or "正在采集主机状态",failed and "检查网络和监控地址后刷新" or "收到两次采样后显示 CPU 和网速",failed and "wifi-off" or "activity")

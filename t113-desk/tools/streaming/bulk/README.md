@@ -9,7 +9,7 @@
 ```powershell
 $bulk = 't113-desk/tools/streaming/bulk'
 python -B "$bulk/build.py" "$bulk/out"
-& "$bulk/lab.ps1" -Serial 20080411 -Port COM10 -Action Start
+& "$bulk/lab.ps1" -Serial $env:DSC_SERIAL -Port $env:DSC_UART -Action Start
 ```
 
 1. 程序核对 ADB、串口的设备序列号和原始 USB 配置，在板上 `/tmp` 上传并校验文件。USB 会短暂重新枚举。等待 `Choose wired display` 提示后，在 40 秒内从已配对设备选择有线副屏。先切接口、后启动视频，避免发送器在 WinUSB 就绪前占用 ADB。
@@ -17,8 +17,8 @@ python -B "$bulk/build.py" "$bulk/out"
 3. 已确认的会话持续到主动恢复、板子重启、端点进程停止或 USB 脱离配置约 12 秒。确认后切回卡片不会立即拆掉接口。如需限定时间的独立回放测试，启动时加 `-Duration 1200`（秒），此模式不等待桌面确认，到时自动恢复。
 
 ```powershell
-& "$bulk/lab.ps1" -Serial 20080411 -Port COM10 -Action Status
-& "$bulk/lab.ps1" -Serial 20080411 -Port COM10 -Action Restore
+& "$bulk/lab.ps1" -Serial $env:DSC_SERIAL -Port $env:DSC_UART -Action Status
+& "$bulk/lab.ps1" -Serial $env:DSC_SERIAL -Port $env:DSC_UART -Action Restore
 ```
 
 恢复时建议先返回卡片桌面。以串口的 `restored` 及原 `0xd002` 枚举为准。之后选择有线副屏会回到 ADB。若 USB 失联，仍可通过独立串口执行恢复；断电重启也回到原 USB 配置。`-Binary` 可指向已经构建的 `dsc-bulk`，`-Adb` 可指定现有 adb.exe。

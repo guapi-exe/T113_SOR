@@ -53,7 +53,7 @@ typedef struct Backend {
     struct disp_layer_config2 incoming_tab;
     int legacy_hidden;
     struct disp_layer_config legacy;
-    Buffer screen,frozen;
+    Buffer screen,frozen,cast_panel;
     Buffer carousel[3];int carousel_width,carousel_height,carousel_front,band_count;
     struct disp_layer_config2 base,overlay;
     uint64_t spare_after;
@@ -161,7 +161,9 @@ int desk_g2d_phone(void *backend,int hold){
     Backend *b=backend;
     if(!b||!b->active)return 0;
     struct disp_layer_config2 base=b->base;
-    base.enable=!hold;
+    /* PREPARE leaves a real RGB frame up while VI waits for its first IDR.
+     * Free the idle carousel without allocating it again on decoder retries. */
+    base.enable=hold!=DESK_PHONE_VISIBLE;
     if(layer_config(b,DISP_LAYER_SET_CONFIG2,&base))return 0;
     if(hold)release_carousel(b);else allocate_carousel(b);
     return 1;
@@ -373,9 +375,12 @@ static uint64_t wait_vsync(Backend *b,uint64_t after_ns){
     }
     return 0;
 }
+#include "cast_overlay.inc"
 static int release_stale_overlay(Backend *b,unsigned channel,unsigned slot){
     struct disp_layer_config2 layer={0};layer.channel=channel;layer.layer_id=slot;
-    if(layer_config(b,DISP_LAYER_GET_CONFIG2,&layer)||!layer.enable||(layer.info.id!=0x113df&&layer.info.id!=0x113dc&&layer.info.id!=0x113e0))return 1;
+    if(layer_config(b,DISP_LAYER_GET_CONFIG2,&layer)||!layer.enable)return 1;
+    if(cast_panel_layer(b,&layer))return cast_hide_layer(b);
+    if(layer.info.id!=0x113df&&layer.info.id!=0x113dc&&layer.info.id!=0x113e0)return 1;
     layer.enable=0;return layer_config(b,DISP_LAYER_SET_CONFIG2,&layer)==0;
 }
 static int free_mixer_channel(Backend *b){
@@ -400,7 +405,7 @@ static void retire_tab_layer(Backend *b){
 }
 int desk_g2d_activate(void *backend,int active){
     Backend *b=(Backend*)backend;struct disp_layer_config2 layer;struct disp_fb_info2 *fb;int i;if(!b||b->active==active)return 1;memset(&layer,0,sizeof(layer));layer.channel=1;layer.layer_id=1;
-    if(!active){ripple_release(b);desk_g2d_thaw(b);}
+    if(!active){if(b->cast_panel.map)desk_g2d_cast_menu(b,NULL);ripple_release(b);desk_g2d_thaw(b);}
     if(layer_config(b,DISP_LAYER_GET_CONFIG2,&layer))return 0;
     if(active){
         if(!release_stale_overlay(b,0,1))return 0;
@@ -1384,6 +1389,7 @@ void desk_g2d_close(void *backend){
     Backend *b=backend;if(!b)return;
     ripple_release(b);
     if(b->active)desk_g2d_activate(b,0);
+    cast_release(&b->cast_panel);
     release_carousel(b);
     if(b->frozen.map)munmap(b->frozen.map,b->frozen.bytes);
     if(b->frozen.fd>=0)close(b->frozen.fd);

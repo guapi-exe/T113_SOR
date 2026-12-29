@@ -24,13 +24,14 @@ typedef struct {
     int input_limit, charge_limit, budget_ma;
     const char *reason;
     DeskPowerSource source;
+    DeskCellState cell_state;
     int pd13, usb, temp_verified, temperature_dc, ntc, rail_drop;
     BatGuardResult guard;
     int requested, actual;
 } BatSample;
 
 typedef struct {
-    unsigned stable;
+    unsigned stable, empty_samples;
     int inhibit_ramp;
     int applied_ma, session_limit, owns_input;
     uint64_t last_ms, step_ms, watchdog_ms, retry_ms;

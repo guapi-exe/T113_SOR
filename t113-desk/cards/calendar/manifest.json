@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "calendar",
   "name": "日历",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "查看公历和农历，翻月选日，把重要日期放到桌面倒数。",
   "author": "DSC",
   "category": "utility",

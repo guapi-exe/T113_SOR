@@ -13,7 +13,7 @@ python device/scripts/fetch_https_sources.py
 Copy `.build/https-arm/downloads`, `.build/https-arm/sources.json`, `assets/certs`, and `device/scripts/build_https_arm.sh` to the isolated Linux directory below. Then run:
 
 ```sh
-HTTPS_BUILD=/home/guapi/Desktop/T113S3/t113-desk-build/https
+HTTPS_BUILD="$HOME/T113S3/t113-desk-build/https"
 bash "$HTTPS_BUILD/build_https_arm.sh" "$HTTPS_BUILD"
 ```
 

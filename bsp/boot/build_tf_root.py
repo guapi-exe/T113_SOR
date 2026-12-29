@@ -7,7 +7,7 @@ import stat
 import subprocess
 
 work = Path(__file__).resolve().parent
-sdk = Path('/home/guapi/Desktop/T113S3/Tina-Linux')
+sdk = Path(os.environ.get('TINA_SDK', Path.home() / 'T113S3/Tina-Linux'))
 stock = sdk / 'out/t113-100ask/rootfs.img'
 tree = work / 'root'
 image = work / 'root.ext4'

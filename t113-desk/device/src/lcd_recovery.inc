@@ -69,12 +69,15 @@ static int panel_train(int lock){
     if(rename(path,ok?"/tmp/t113-side-link.log":"/tmp/dsc-last-link-failure.log"))unlink(path);
     return ok;
 }
-static int panel_restore(Desk *d){
+static int panel_restore(Desk *d,LcdAction reason){
+    const int partial=reason==LCD_INTERMITTENT;
+    const char *can_recover=partial?"--supports-intermittent-recovery":"--supports-output-recovery";
+    const char *recover=partial?"--recover-intermittent":"--recover-output";
     char error[DESK_ERR]={0};
     if(!panel_can_recover(d)||access(PANEL_BRIDGE,X_OK)||
        access("/tmp/dsc-ui-ready",F_OK)||!access("/mnt/UDISK/dsc-apps/.maintenance",F_OK)||
        !access("/mnt/UDISK/dsc-apps/state/updates/activating.json",F_OK)||
-       !panel_child(d->display_lock,PANEL_SPLASH,"--supports-output-recovery",-1,1000))return 0;
+       !panel_child(d->display_lock,PANEL_SPLASH,can_recover,-1,1000))return 0;
     /* Hide the fbdev handoff: a failing DSI stream may become invalid on
      * every scan when we return to fb0. Keep the PWM lease until parked. */
     unsigned level=(unsigned)d->backlight_last;
@@ -87,7 +90,7 @@ static int panel_restore(Desk *d){
      * reader before retraining; discovery resumes on the next desk tick. */
     desk_touch_close(d);d->touch_retry=0;
     desk_backlight_close(d);
-    int attached=panel_child(d->display_lock,PANEL_SPLASH,"--recover-output",-1,5000);
+    int attached=panel_child(d->display_lock,PANEL_SPLASH,recover,-1,5000);
     int link=attached&&panel_train(d->display_lock);
     int renderer=desk_renderer_activate(d,1,error);
     int frame=renderer&&desk_render(d,error);

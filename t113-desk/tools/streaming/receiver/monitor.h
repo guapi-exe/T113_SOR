@@ -21,6 +21,8 @@ int monitor_error(void);
 enum { CURSOR_MAX=96 };
 struct disp_layer_config;
 int cursor_present_video(int fd,struct disp_layer_config *video);
+int cursor_present_native(int fd,const struct disp_layer_config *rgb);
+void cursor_video_released(void);
 int cursor_flush_timeout(void);
 enum cursor_surface { CURSOR_OFF, CURSOR_RGB, CURSOR_VIDEO };
 int cursor_begin(enum cursor_surface surface,unsigned degrees);

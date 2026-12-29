@@ -39,9 +39,6 @@ def factory_card_paths():
     for card_id in FACTORY_CARDS:
         for part in ('manifest.json', 'card.lua'):
             yield f'cards/{card_id}/{part}'
-        if card_id == 'music':
-            for i in range(1, 4):
-                yield f'cards/music/radio-{i}.jpg'
 
 
 def add_factory_cards(project):
@@ -60,8 +57,6 @@ def add_factory_cards(project):
             if (card.get('id') != path.parent.name or card.get('entry') != 'card.lua'
                     or not card.get('version') or not {'preview', 'detail'} <= set(card.get('surfaces', []))):
                 raise ValueError(f'Invalid factory card manifest: {rel}')
-        elif path.suffix == '.jpg' and not (data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')):
-            raise ValueError(f'Invalid radio cover: {rel}')
         add('opt/dsc/factory/' + rel, data)
 
 

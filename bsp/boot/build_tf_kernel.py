@@ -2,7 +2,7 @@
 from pathlib import Path
 import os,shutil,subprocess
 
-sdk=Path('/home/guapi/Desktop/T113S3/Tina-Linux')
+sdk=Path(os.environ.get('TINA_SDK', Path.home() / 'T113S3/Tina-Linux'))
 base=sdk.parent/'build-cache/ipad4-display/side-screen'
 work=base/'tf-standalone';work.mkdir(exist_ok=True)
 target=work/'kernel'

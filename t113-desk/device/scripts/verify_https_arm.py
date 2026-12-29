@@ -34,7 +34,7 @@ def main():
     parser.add_argument("--https-proxy", help="Optional explicitly configured CONNECT proxy for the public-host check")
     args = parser.parse_args()
     work = args.work.resolve()
-    if work != Path("/home/guapi/Desktop/T113S3/t113-desk-build/https"):
+    if work != Path.home() / "T113S3/t113-desk-build/https":
         raise ValueError("Use the isolated HTTPS task directory")
     command = ["qemu-arm-static", "-L", str(args.sysroot.resolve()), "-E", "LD_LIBRARY_PATH=" + str(args.libs.resolve()), str(args.curl.resolve()), "-q"]
     version = subprocess.run(command + ["--version"], capture_output=True, text=True, check=True)

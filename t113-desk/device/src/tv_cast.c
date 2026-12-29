@@ -19,11 +19,16 @@
 #include <stdarg.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <curl/curl.h>
 #include "src/extra/libs/qrcode/qrcodegen.h"
+#include "tv_file.h"
+#include "wfd_link.h"
+#include "wfd_prompt.h"
+#include "wfd_media.h"
 
 /* Discovery/control live only for the lifetime of the on-screen receiver.
  * The UI thread never resolves a hostname, reads media or waits on a client. */
@@ -32,13 +37,15 @@ enum { TV_PORT=17836, TV_URL=4096, TV_PEERS=6, TV_BODY=24576, TV_REPLY=32768,
 typedef struct {
     char url[TV_URL];
     uint32_t sender;
-    int angle,volume,photo,reduced,budget_kb;
+    int angle,photo,reduced,budget_kb;
+    int64_t file_size;
 } TVSource;
 typedef struct { int op,value,extra; } Signal;
 typedef struct {
     int fd,used,sent,len;uint32_t ip;uint64_t expires;
     char in[TV_BODY+1],out[TV_REPLY];
     unsigned char *photo;int total,bytes;
+    int file_part,keep;uint64_t wait_file;
 } TVPeer;
 typedef struct {
     uint32_t ip,seq,version;int service,port;
@@ -63,8 +70,16 @@ typedef struct DeskTV {
     TVPeer peers[TV_PEERS];TVSub subscriptions[TV_SUBS];
     struct {struct sockaddr_in peer;uint64_t due;int target;} search[8];
     unsigned char *jpg;size_t received;
+    int file_fd,part;int64_t file_size;TVFileRead request;
+    char file_id[33];
     char key[25],matrix[33*33+1];
     void *sound;
+    int master,dac,pa,sound_error;
+    uint64_t gain_at,retry_sound,error_until;
+    WfdLink wfd;WfdMedia *mirror;WfdMediaInfo mirror_info;
+    WfdPrompt confirm;int error_wfd;
+    uint64_t mirror_retry_at;
+    int mirror_cap;
 } TV;
 static int nonblock(int fd){return fcntl(fd,F_SETFL,O_NONBLOCK)>=0;}
 static void drop(int *fd){if(*fd>=0)close(*fd);*fd=-1;}
@@ -99,6 +114,7 @@ static int message(int fd,int op,int value,int extra){
 }
 static int tv_available(int *cma);
 #include "tv_player.inc"
+#include "tv_gain.h"
 static int level(const TV *v){return v->mute?0:v->volume;}
 static void changed(TV *v){v->revision[0]++;v->dirty=1;}
 static const char *transport(const TV *v){
@@ -107,14 +123,69 @@ static const char *transport(const TV *v){
     return *v->url?"STOPPED":"NO_MEDIA_PRESENT";
 }
 static int running(const TV *v){return v->playing||v->next_play;}
-static void sound(TV *v){
-    if(v->playing&&v->photo!=1&&level(v)>0){if(!v->sound)v->sound=desk_tv_sound_begin();}
-    else if(v->sound){desk_tv_sound_end(v->sound);v->sound=NULL;}
+static int menu_rows(const TV *v){return v->mirror&&v->visual?5:!running(v)?2:v->playing&&v->photo!=1?4:3;}
+int desk_tv_idle(const Desk *d){
+    const TV *v=d->tv;
+    if(!v)return 1;
+    if(wfd_busy(&v->wfd)||v->closing||v->child||v->stopping||v->owner||running(v)||v->down||d->cast_menu.rows||d->tv_backend)return 0;
+    for(int i=0;i<TV_PEERS;i++)if(v->peers[i].photo)return 0;
+    return 1;
+}
+int desk_tv_owns_volume(const Desk *d){return d->tv&&d->tv->sound!=NULL;}
+static int master_level(const Desk *d){
+    int level=(int)dj_num(d->settings,"speakerVolume",d->home.volume);
+    return level<0?0:level>100?100:level;
+}
+static void sound_end(Desk *d){
+    TV *v=d->tv;
+    if(v->sound){
+        int master=master_level(d);
+        if(v->master!=master)desk_tv_sound_master(v->sound,master);
+        desk_tv_sound_end(v->sound);v->sound=NULL;
+    }
+    v->pa=v->dac=v->sound_error=0;v->retry_sound=0;
+}
+/* Run after both player messages and DLNA control requests. Audio may start
+ * later than the first picture; pictures and silent streams never need a PA. */
+static void sound_poll(Desk *d,uint64_t now){
+    TV *v=d->tv;
+    /* A stopped player may still be draining ALSA in Destroy(). Leave its
+     * DAC clock running but silence the external PA immediately. waitpid()
+     * releases the route and restores the user's stereo mixer state. */
+    if((!v->child&&!v->mirror)||(!v->stopping&&(v->photo==1||(!v->next_play&&(!v->playing||!v->audio))))){
+        sound_end(d);return;
+    }
+    if(v->stopping&&!v->sound)return;
+    int master=master_level(d);
+    /* Headphone holds the DAC clock. Dropping both DAPM routes during mute
+     * freezes PCM while the video clock advances, then replays stale audio. */
+    int target=v->audio&&!v->paused&&!v->stopping?tv_gain_target(master,level(v)):0;
+    int initial=target?(target<TV_DAC_QUIET?target:TV_DAC_QUIET):1;
+    if(!v->sound){
+        if(now<v->retry_sound)return;
+        v->sound=desk_tv_sound_start(initial,target>0);
+        v->pa=v->sound&&target>0;
+        if(!v->sound){v->sound_error=1;v->retry_sound=now+1500;return;}
+        v->master=master;v->dac=initial;v->gain_at=desk_millis();v->sound_error=0;
+        return;
+    }
+    if(master!=v->master){desk_tv_sound_master(v->sound,master);v->master=master;}
+    if(!target&&!v->pa&&v->dac==1)return;
+    if(!target||!v->pa){
+        if(!desk_tv_sound_gain(v->sound,initial))goto failed;
+        if(v->pa!=(target>0)&&!desk_tv_sound_pa(v->sound,target>0))goto failed;
+        v->pa=target>0;v->dac=initial;v->gain_at=now;return;
+    }
+    if(v->dac==target||now<=v->gain_at)return;
+    int next=tv_gain_step(v->dac,target,now-v->gain_at);
+    if(next==v->dac)return;
+    if(!desk_tv_sound_gain(v->sound,next))goto failed;
+    v->dac=next;v->gain_at=now;return;
+failed:
+    sound_end(d);v->sound_error=1;v->retry_sound=now+1500;
 }
 static void volume(TV *v,int value,int mute){
     v->volume=value;v->mute=mute;v->revision[1]++;v->dirty=1;
-    if(v->link>=0)message(v->link,'V',level(v),0);
-    sound(v);
 }
 static void reveal(Desk *d){
     TV *v=d->tv;
@@ -123,19 +194,22 @@ static void reveal(Desk *d){
         if(v->child)return; /* The decoder can still be holding all of its surfaces. */
         if(!desk_renderer_tv_park(d,0))return;
         v->dirty=1;
-    }else if(v->visual==1)desk_renderer_phone(d,0);
+    }else if(v->visual==1)desk_renderer_phone(d,DESK_PHONE_RESTORE);
     if(v->visual){desk_renderer_interrupt(d);v->visual=0;v->dirty=1;}
 }
 static void stop_item(Desk *d,int failed){
     TV *v=d->tv;v->next_play=v->playing=v->paused=0;v->failed=failed;v->seek=-1;v->retrying=0;
+    drop(&v->file_fd);v->request.length=0;
     if(v->child&&!v->stopping){
         message(v->link,'Q',0,0);v->deadline=desk_millis()+2000;v->stopping=1;
     }
+    sound_poll(d,desk_millis());
     v->owner_deadline=desk_millis()+20000;
-    free(v->jpg);v->jpg=NULL;v->received=0;reveal(d);sound(v);changed(v);
+    free(v->jpg);v->jpg=NULL;v->received=0;reveal(d);changed(v);
 }
 static void reset_item(Desk *d){
     TV *v=d->tv;stop_item(d,0);v->owner=0;memset(v->url,0,sizeof v->url);
+    v->file_size=0;v->file_id[0]=0;
     v->position=v->duration=v->audio=v->frames=v->photo=0;v->reduced=v->reconnected=0;
 }
 /* libtplayer can resubmit a final frame during destruction. A lease is
@@ -170,7 +244,7 @@ static int start_item(Desk *d){
         if(fd>=0)close(fd);
         if(busy){v->failed=3;changed(v);return 0;}
     }
-    TVSource s={.sender=v->owner,.volume=level(v),.angle=desk_rotation(d),.photo=v->photo,.reduced=v->reduced};
+    TVSource s={.sender=v->owner,.angle=desk_rotation(d),.photo=v->photo,.reduced=v->reduced,.file_size=v->file_size};
     snprintf(s.url,sizeof s.url,"%s",v->url);
     int fd[2];if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,fd))return 0;
     /* Free the 2K scratch surfaces BEFORE Prepare requests its decoder
@@ -194,20 +268,27 @@ static int start_item(Desk *d){
     if(!nonblock(fd[0])||send(fd[0],&s,sizeof s,MSG_NOSIGNAL)!=sizeof s){
         close(fd[0]);close(fd[1]);stop_item(d,1);return 0;
     }
+    int file[2]={-1,-1},capacity=2*TV_FILE_BLOCK;
+    if(s.file_size&&(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,file)||!nonblock(file[0])||
+       setsockopt(file[0],SOL_SOCKET,SO_SNDBUF,&capacity,sizeof capacity))){
+        drop(&file[0]);drop(&file[1]);close(fd[0]);close(fd[1]);stop_item(d,1);return 0;
+    }
     v->started=v->sample_at=v->progress_at=v->frame_at=desk_millis();
     v->expect_video=!v->photo;
     v->source_width=v->source_height=v->width=v->height=v->low_samples=v->limited=v->first_ms=v->decoded=0;
     pid_t pid=fork();
     if(!pid){
         if(dup2(fd[1],3)<0||fcntl(3,F_SETFD,0)<0)_exit(126);
+        if(s.file_size&&(dup2(file[1],4)<0||fcntl(4,F_SETFD,0)<0))_exit(126);
         int nullfd=open("/dev/null",O_RDWR);
         if(nullfd<0)_exit(126);
         for(int i=0;i<3;i++)dup2(nullfd,i);
-        for(int i=4;i<1024;i++)close(i);
+        for(int i=s.file_size?5:4;i<1024;i++)close(i);
         char *const args[]={"dsc-player","--tv-player",NULL};
         char *const env[]={"LD_LIBRARY_PATH=/opt/dsc/lib:/usr/lib:/lib","PATH=/usr/bin:/bin",NULL};
         execve("/proc/self/exe",args,env);_exit(127);
     }
+    drop(&file[1]);v->file_fd=file[0];
     close(fd[1]);if(pid<0){close(fd[0]);stop_item(d,1);return 0;}
     v->kill_sent=0;v->link=fd[0];v->child=pid;v->lease=v->photo!=1;v->player_error=0;v->deadline=desk_millis()+18000;
     v->frames=v->audio=v->failed=v->position=v->duration=0;
@@ -265,6 +346,7 @@ static int receive_display(Desk *d,Signal e,const unsigned char *p,size_t n){
         if(e.extra)v->reduced=1;
         v->seek=resume;v->next_play=v->retrying=1;
     }
+    else if(e.op=='a')v->audio=1;
     else if(e.op=='B'){
         v->duration=e.value>0?e.value:0;
         if(e.extra==2||e.extra==3)v->expect_video=0;
@@ -280,7 +362,7 @@ static int receive_display(Desk *d,Signal e,const unsigned char *p,size_t n){
         }
         v->decoded=count;
         if(e.extra&1){
-            if(!v->visual){desk_renderer_interrupt(d);if(!desk_renderer_phone(d,1))return 0;v->visual=1;}
+            if(!v->visual){desk_renderer_interrupt(d);if(!desk_renderer_phone(d,DESK_PHONE_VISIBLE))return 0;v->visual=1;}
             if(!v->frames)v->first_ms=(int)(desk_millis()-v->started);
             v->frames=1;
         }
@@ -289,7 +371,7 @@ static int receive_display(Desk *d,Signal e,const unsigned char *p,size_t n){
         if(v->next_play&&(v->frames||(!v->expect_video&&v->audio))){
             v->playing=1;v->next_play=0;v->progress_at=desk_millis();
             if(v->seek>0)message(v->link,'S',v->seek,0);
-            sound(v);changed(v);
+            changed(v);
         }
         if(v->paused||(e.value>=0&&e.value!=v->position))v->progress_at=desk_millis();
         if(e.value>=0){if(e.value/1000!=v->position/1000)v->dirty=1;v->position=e.value;}
@@ -331,7 +413,7 @@ static void poll_player(Desk *d,uint64_t now){
         if(!v->stopping&&now>=v->sample_at){
             int cma=0,kb=tv_available(&cma);
             v->cma_kb=cma;v->current_kb=kb;
-            v->sample_at=now+(v->decoded>12?200:40);
+            v->sample_at=now+(v->decoded>12||(!v->expect_video&&v->playing)?200:40);
             if(kb>0&&(!v->min_kb||kb<v->min_kb))v->min_kb=kb;
             /* MemAvailable includes reserved display memory. Start shedding
              * the large queue before page reclaim also blocks the UI. */
@@ -382,12 +464,16 @@ static void poll_player(Desk *d,uint64_t now){
         }
         return;
     }
-    drop(&v->link);v->child=0;return_plane(v);
+    drop(&v->file_fd);v->request.length=0;
+    drop(&v->link);v->child=0;sound_end(d);return_plane(v);
     if(rc>0&&!v->stopping)v->player_error=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
     if(v->stopping){
         v->stopping=0;changed(v);
         if(!v->retrying)reveal(d);
-        else {v->visual=0;v->retrying=0;}
+        else {
+            if(v->visual==1)desk_renderer_phone(d,DESK_PHONE_PREPARE);
+            v->visual=0;v->retrying=0;
+        }
         if(v->next_play&&!start_item(d))stop_item(d,1);
     }else if(v->visual!=2){
         int error=rc<0||!WIFEXITED(status)||WEXITSTATUS(status)!=0;
@@ -419,13 +505,46 @@ static void issue_code(TV *v){
 }
 const char *desk_tv_code(const Desk *d){return d->tv?d->tv->matrix:"";}
 #include "tv_upnp.inc"
+#include "tv_wfd.inc"
 #include "update_sha256.h"
 int desk_tv_supported(void){return 1;}
+/* Wake the main loop on a control request, media block or player message.
+ * Without this, each 24/32 KiB read can wait a full desktop polling interval. */
+static void watch_fd(int fd,fd_set *fds,int *maximum){
+    if(fd<0||fd>=FD_SETSIZE)return;
+    FD_SET(fd,fds);if(fd>*maximum)*maximum=fd;
+}
+void desk_tv_watch(const Desk *d,fd_set *reads,fd_set *writes,int *maximum){
+    const TV *v=d->tv;if(!v)return;
+    int free_peer=0;
+    watch_fd(v->wfd.group.monitor-1,reads,maximum);
+    watch_fd(v->wfd.group.dhcp-1,reads,maximum);
+    if(v->mirror)wfd_media_watch(v->mirror,reads,writes,maximum);
+    watch_fd(v->udp,reads,maximum);
+    if(!v->request.length)watch_fd(v->file_fd,reads,maximum);
+    if(!v->stopping)watch_fd(v->link,reads,maximum);
+    for(int i=0;i<TV_PEERS;i++){
+        const TVPeer *p=v->peers+i;
+        if(p->fd<0)free_peer=1;
+        else if(!p->wait_file)watch_fd(p->fd,p->len?writes:reads,maximum);
+    }
+    if(free_peer)watch_fd(v->http,reads,maximum);
+}
 int desk_tv_visual(const Desk *d){return d->tv&&(d->tv->visual||d->tv_backend);}
+int desk_tv_mirroring(const Desk *d){return d->tv&&d->tv->wfd.phase==WFD_STREAM&&d->tv->mirror&&!d->tv->closing;}
+int desk_tv_mirror_size(const Desk *d,int *width,int *input_state){
+    if(!desk_tv_mirroring(d))return 0;
+    const TV *v=d->tv;
+    if(width)*width=v->mirror_info.width;
+    if(input_state)*input_state=v->mirror_info.input_state;
+    return v->mirror_info.visible?v->mirror_info.height:0;
+}
 void desk_tv_close(Desk *d){
     TV *v=d->tv;if(!v)return;
     if(!v->closing){
+        desk_cast_menu_close(d);
         v->closing=1;
+        if(v->mirror)mirror_end(d,0,desk_millis());else wfd_link_stop(&v->wfd);
         offline(v);stop_item(d,0);
     }
     /* A task blocked in a display ioctl can remain alive even after SIGKILL.
@@ -449,17 +568,17 @@ int desk_tv_open(Desk *d,char *error){
         snprintf(error,DESK_ERR,"请先返回卡片桌面");return 0;
     }
     TV *v=calloc(1,sizeof *v);if(!v){snprintf(error,DESK_ERR,"无法打开无线投屏");return 0;}
-    v->http=v->udp=v->link=v->seek=-1;
+    v->http=v->udp=v->link=v->file_fd=v->seek=-1;
     for(int i=0;i<TV_PEERS;i++)v->peers[i].fd=-1;
     v->volume=65;for(int i=0;i<3;i++)v->revision[i]=1;
     DscSha256 hash;unsigned char bytes[32];char hex[65];const char *id=desk_management_id();
     dsc_sha_init(&hash);dsc_sha_update(&hash,"DSC TV",6);dsc_sha_update(&hash,id,strlen(id));dsc_sha_final(&hash,bytes);
     bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;dsc_sha_hex(bytes,hex);
     snprintf(v->uuid,sizeof v->uuid,"uuid:%.8s-%.4s-%.4s-%.4s-%.12s",hex,hex+8,hex+12,hex+16,hex+20);
-    snprintf(v->name,sizeof v->name,"DSC · %.4s",hex+28);v->nonce=(unsigned)desk_millis();
+    snprintf(v->name,sizeof v->name,"DSC-%.4s",hex+28);v->nonce=(unsigned)desk_millis();
     d->tv=v;d->home.panel=d->home.dock=d->home.pressed=d->home.gesture=0;
     desk_display_input_at(d,desk_millis(),time(NULL));desk_renderer_interrupt(d);
-    wifi(d,desk_millis());v->dirty=0;
+    wifi(d,desk_millis());mirror_poll(d,desk_millis());v->dirty=0;
     if(desk_render(d,error)){
         /* Let the display driver retire carousel buffers while the sender
          * is connecting. A first Play can arrive immediately after discovery. */
@@ -473,7 +592,7 @@ int desk_tv_poll(Desk *d,uint64_t now){
     if(now>=v->keep_at){desk_display_input_at(d,now,time(NULL));v->keep_at=now+1000;}
     if(v->owner&&!v->child&&!running(v)&&now>=v->owner_deadline){int err=v->failed;reset_item(d);v->failed=err;}
     poll_player(d,now);
-    if(!v->child&&d->tv_backend)reveal(d);
+    if(!v->child&&!v->mirror&&d->tv_backend)reveal(d);
     int angle=desk_rotation(d);
     if(!v->stopping&&!v->down&&now>=v->rotate_at){
         if(v->visual==2&&v->jpg&&angle!=v->display_angle){
@@ -484,14 +603,20 @@ int desk_tv_poll(Desk *d,uint64_t now){
             v->rotate_at=now+100;
         }
     }
-    network(d,now);
+    if(!mirror_poll(d,now))network(d,now);
+    sound_poll(d,now);
+    desk_cast_menu_refresh(d,menu_rows(v),v->paused,now);
     int dirty=v->dirty;v->dirty=0;return dirty&&!v->visual;
 }
 cJSON *desk_tv_snapshot(const Desk *d){
     TV *v=d->tv;cJSON *r=cJSON_CreateObject();
     cJSON_AddBoolToObject(r,"supported",1);cJSON_AddBoolToObject(r,"enabled",v!=NULL);
     if(!v)return r;
+    mirror_snapshot(v,r);
     cJSON_AddBoolToObject(r,"direct",d->direct.phase==DIRECT_READY);
+    cJSON_AddBoolToObject(r,"menuOpen",d->cast_menu.rows!=0);
+    cJSON_AddBoolToObject(r,"browserFile",v->file_size&&running(v));
+    cJSON_AddNumberToObject(r,"menuFocus",d->cast_menu.focus);
     cJSON_AddStringToObject(r,"name",v->name);cJSON_AddStringToObject(r,"address",v->address);
     cJSON_AddStringToObject(r,"transport",transport(v));cJSON_AddNumberToObject(r,"error",v->failed);
     cJSON_AddNumberToObject(r,"playerCode",v->player_error);
@@ -533,44 +658,55 @@ cJSON *desk_tv_snapshot(const Desk *d){
     cJSON_AddBoolToObject(r,"pending",v->next_play||v->stopping);cJSON_AddBoolToObject(r,"playing",v->playing);
     cJSON_AddBoolToObject(r,"paused",v->paused);cJSON_AddBoolToObject(r,"visible",v->visual!=0);
     cJSON_AddBoolToObject(r,"video",v->frames&&v->photo!=1);cJSON_AddBoolToObject(r,"audio",v->audio);
+    cJSON_AddBoolToObject(r,"muted",v->mute);
+    cJSON_AddBoolToObject(r,"amplifierOn",v->pa);
+    cJSON_AddBoolToObject(r,"audioRoute",v->sound!=NULL);
+    cJSON_AddBoolToObject(r,"audioOutputError",v->sound_error);
+    cJSON_AddNumberToObject(r,"masterVolume",master_level(d));
+    cJSON_AddNumberToObject(r,"dacLevel",v->dac);
     cJSON_AddNumberToObject(r,"volume",level(v));cJSON_AddNumberToObject(r,"positionMs",v->position);
     cJSON_AddNumberToObject(r,"durationMs",v->duration);return r;
 }
 int desk_tv_event(Desk *d,const cJSON *event,char *error){
     TV *v=d->tv;const char *key=dj_str(event,"type","");
     if(v->closing)return 1;
-    int leave=!strcmp(key,"back"),click=!strcmp(key,"click"),stop=0;
-    if(!strcmp(key,"touch")){
+    if(v->wfd.phase==WFD_ASK)return mirror_prompt(d,event,key,error);
+    int selected;
+    if(d->cast_menu.rows||!strcmp(key,"click")||!strcmp(key,"back")){
+        v->down=0;
+        if(v->mirror)wfd_media_contacts(v->mirror,NULL,-1);
+        selected=desk_cast_menu_input(d,event,menu_rows(v),v->paused);
+    }else if(!strcmp(key,"touch")){
         const char *phase=dj_str(event,"phase","");
-        if(!strcmp(phase,"down")){v->down=1;return 1;}
-        if(!strcmp(phase,"cancel"))v->down=0;
+        if(!strcmp(phase,"down")){v->down=tv_options_hit(d,event);return 1;}
+        if(!strcmp(phase,"cancel")||!tv_options_hit(d,event))v->down=0;
         if(strcmp(phase,"up")||!v->down)return 1;
         v->down=0;
-        double x=dj_num(event,"x",-1),y=dj_num(event,"y",-1);
-        if(!(x>=0&&x<=1&&y>=0&&y<=1))return 1;
-        desk_rotation_inverse(desk_rotation(d),&x,&y);
-        if(v->visual)stop=1;
-        else{
-            double extent=d->height>d->width?1024.*d->height/d->width:768;
-            if(x*1024<159&&y*extent<88)leave=1;
-            else if(x*1024>=775&&(1-y)*extent<107){if(running(v))stop=1;else leave=1;}
-            else if(v->playing)play_item(d,!v->paused);
-        }
+        desk_cast_menu_open(d,menu_rows(v),v->paused);return 1;
     }else if(!strcmp(key,"rotate")&&running(v)){
         double step=dj_num(event,"delta",0);if(step>=-100&&step<=100){
             int vol=v->volume+(int)step*(dj_bool(d->settings,"encoderReversed",0)?-5:5);
             volume(v,vol<0?0:vol>100?100:vol,0);
         }
-    }
-    if(leave||(click&&!running(v)))desk_tv_close(d);
-    else if(stop||click)reset_item(d);
+        return 1;
+    }else return 1;
+    if(selected==CAST_EXIT)desk_tv_close(d);
+    else if(selected==CAST_STOP&&wfd_busy(&v->wfd))mirror_end(d,0,desk_millis());
+    else if(selected==CAST_PAUSE&&v->mirror)wfd_media_pause(v->mirror,!v->paused);
+    else if(selected==CAST_STOP)reset_item(d);
+    else if(selected==CAST_PAUSE)play_item(d,!v->paused);
     else return 1;
     return desk_render(d,error);
 }
 #else
 int desk_tv_supported(void){return 0;}
+int desk_tv_idle(const Desk *d){return d->tv==NULL;}
+int desk_tv_owns_volume(const Desk *d){(void)d;return 0;}
 const char *desk_tv_code(const Desk *d){(void)d;return "";}
 int desk_tv_visual(const Desk *d){(void)d;return 0;}
+int desk_tv_mirroring(const Desk *d){(void)d;return 0;}
+int desk_tv_mirror_size(const Desk *d,int *width,int *state){(void)d;(void)width;(void)state;return 0;}
+void desk_tv_contacts(Desk *d,const DeskTouchPoint *points,int n){(void)d;(void)points;(void)n;}
 int desk_tv_open(Desk *d,char *error){(void)d;snprintf(error,DESK_ERR,"TV receiver unavailable");return 0;}
 void desk_tv_close(Desk *d){(void)d;}
 int desk_tv_poll(Desk *d,uint64_t now){(void)d;(void)now;return 0;}

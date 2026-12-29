@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build v0.2 separately, retaining the previously verified HTTPS dependency set.
 set -euo pipefail
-task_root=/home/guapi/Desktop/T113S3/t113-desk-build/https
+task_root="$HOME/T113S3/t113-desk-build/https"
 task_work="$task_root/v02"
-task_sdk=${TINA_SDK:-/home/guapi/Desktop/T113S3/Tina-Linux}
-task_source=/home/guapi/Desktop/T113S3/t113-desk-build/src
+task_sdk=${TINA_SDK:-$HOME/T113S3/Tina-Linux}
+task_source="$HOME/T113S3/t113-desk-build/src"
 export TINA_SDK="$task_sdk"
 export STAGING_DIR="$task_sdk/out/t113-100ask/staging_dir"
 mkdir -p "$task_work/project" "$task_work/logs" "$task_work/export/bin"

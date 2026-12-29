@@ -26,16 +26,23 @@ typedef SOCKET socket_t;
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/select.h>
+#if defined(__linux__) && defined(DSC_PHONE_VIDEO) && defined(DESK_WITH_ALSA) && defined(DESK_WITH_CURL)
+void desk_tv_watch(const Desk *d,fd_set *reads,fd_set *writes,int *maximum);
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 typedef int socket_t;
 #define BAD_SOCKET (-1)
 #define close_socket close
 #endif
-enum { CLIENTS=4, HEADER_LIMIT=8192 };
-enum { CAST_AVC=1, CAST_HEVC=2, CAST_TOUCH=3 };
+enum { CLIENTS=6, HEADER_LIMIT=8192 };
+enum { CAST_AVC=1, CAST_HEVC=2, CAST_TOUCH=3, MUSIC_LIVE=4 };
 typedef struct Client {socket_t fd;char *input,*output;size_t capacity,used,header,expected,output_length,sent;uint64_t deadline;int parsed,origin,json_body,jpeg,upgrade,avc,need_idr,avc_errors;unsigned sequence;
-    int touch_stream;
+#ifdef DSC_PHONE_VIDEO
+    unsigned media_w,media_h,media_refs,lower_pixels;uint64_t resized_at;
+#endif
+
+    int touch_stream;unsigned rhythm;
     char nonce[33];
     uint64_t touch_start,touch_next;
     char method[8],path[128],auth[280];} Client;
@@ -63,7 +70,7 @@ static void client_flush(Client *c){
     if(n<=0){if(n==0||!pending())client_close(c);return;}
     c->sent+=(size_t)n;
     if(c->sent!=c->output_length)return;
-    if(c->avc||c->touch_stream){free(c->output);c->output=NULL;c->output_length=c->sent=0;}
+    if(c->avc||c->touch_stream||c->rhythm){free(c->output);c->output=NULL;c->output_length=c->sent=0;}
     else client_close(c);
 }
 static void response(Client *c,int status,cJSON *body){
@@ -100,6 +107,13 @@ static void note_management(Desk *d,Client *c){
     if(!getpeername(c->fd,(struct sockaddr*)&peer,&len)&&peer.sin_family==AF_INET){
         int loopback=(ntohl(peer.sin_addr.s_addr)>>24)==127;
         d->management_transport=loopback?(dj_bool(dj_get(d->data,"system"),"usbConnected",0)?1:0):2;
+        /* The desktop polls this authenticated endpoint while it follows the
+         * display mode. Match the actual destination, never a client header. */
+        if(!loopback&&!c->origin&&!strcmp(c->method,"GET")&&!strcmp(c->path,"/v1/system")&&!direct_route(d,c)){
+            struct sockaddr_in local={0};char ip[INET_ADDRSTRLEN];len=sizeof local;
+            if(!getsockname(c->fd,(void*)&local,&len)&&local.sin_family==AF_INET&&
+               inet_ntop(AF_INET,&local.sin_addr,ip,sizeof ip))desk_lan_contact(&d->lan,ip,d->management_last_seen);
+        }
     }
 }
 static cJSON *sync_card(const DeskCard *card,int include_source){
@@ -302,6 +316,41 @@ static int computer_sample(Desk *d,const cJSON *body){
 }
 #include "mobile_cast.inc"
 #include "device_hub.inc"
+/* Only a paired metadata sender can own the render-output connection. A
+ * later pairing or a closed card makes both the socket and its lease stale. */
+static char rhythm_owner[280];
+static unsigned rhythm_generation;
+static uint64_t rhythm_until;
+static int rhythm_current(Client *c,uint64_t now){
+    return now<rhythm_until&&!strcmp(c->auth,rhythm_owner);
+}
+static void rhythm_start(Desk *d,Client *c){
+    static const char header[]="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: DSC-Rhythm/1\r\n\r\n";
+    uint64_t now=desk_millis();
+    if(c->origin||strcmp(c->method,"GET")||c->upgrade!=MUSIC_LIVE||c->expected!=c->header){
+        error_response(c,400,"Expected a paired rhythm stream");return;
+    }
+    if(!rhythm_current(c,now)||!desk_music_ready(d)){error_response(c,409,"Music not active");return;}
+    c->output=malloc(sizeof header);if(!c->output){client_close(c);return;}
+    memcpy(c->output,header,sizeof header);c->output_length=sizeof header-1;
+    if(!++rhythm_generation)++rhythm_generation;
+    c->rhythm=rhythm_generation;c->used=0;c->deadline=now+2200;
+}
+static void rhythm_read(Desk *d,Client *c){
+    int n=recv(c->fd,c->input+c->used,(int)(c->capacity-c->used),0);
+    if(n<=0){if(!n||!pending())client_close(c);return;}
+    c->used+=(size_t)n;
+    size_t pos=0;
+    while(c->used-pos>=MUSIC_HEADER){
+        const unsigned char *p=(const unsigned char *)c->input+pos;
+        size_t bytes=MUSIC_HEADER+((p[3]&1)?MUSIC_AUDIO:0);
+        if(p[3]>1){client_close(c);return;}
+        if(c->used-pos<bytes)break;
+        if(!desk_music_receive(d,p,bytes)){client_close(c);return;}
+        c->deadline=desk_millis()+2200;pos+=bytes;
+    }
+    if(pos){c->used-=pos;if(c->used)memmove(c->input,c->input+pos,c->used);}
+}
 static void route(Desk *d,Client *c){
     if(!strcmp(c->path,"/v1/cast")||!strncmp(c->path,"/v1/cast/",9)){cast_route(d,c);return;}
     cJSON *body=NULL,*result=NULL,*settings,*it;char error[DESK_ERR]="Invalid request";int ok=0;size_t i;const char *id;
@@ -349,10 +398,16 @@ static void route(Desk *d,Client *c){
         else error_response(c,status,status==409?"Configuration changed or command pending":status==500?"Settings not saved":"Invalid or unsupported card service");
         return;
     }
+    if(!strcmp(c->path,"/v1/music/live")){rhythm_start(d,c);return;}
     if(!strcmp(c->path,"/v1/music")){
         if(c->origin||strcmp(c->method,"PUT")||!c->json_body||c->expected-c->header>96u*1024){error_response(c,400,"Invalid music sample");return;}
+        uint64_t now=desk_millis();
+        if(now<rhythm_until&&!rhythm_current(c,now)&&desk_music_ready(d)){error_response(c,409,"Another player is connected");return;}
         body=dj_parse(c->input+c->header);result=desk_music_exchange(d,body);cJSON_Delete(body);
-        if(result){desk_card_invalidate_auto(d,"music");response(c,200,result);}else error_response(c,409,"Music source inactive or invalid");return;
+        if(result){
+            snprintf(rhythm_owner,sizeof rhythm_owner,"%s",c->auth);rhythm_until=now+6000;
+            response(c,200,result);
+        }else error_response(c,409,"Music source inactive or invalid");return;
     }
     if(!strcmp(c->path,"/v1/pocket")){
         if(c->origin){error_response(c,403,"Paired app only");return;}
@@ -528,6 +583,7 @@ static int parse_headers(Client *c){
             if(no_case(value,"DSC-AVC/1"))c->upgrade=CAST_AVC;
             else if(no_case(value,"DSC-HEVC/1"))c->upgrade=CAST_HEVC;
             else if(no_case(value,"DSC-Touch/1"))c->upgrade=CAST_TOUCH;
+            else if(no_case(value,"DSC-Rhythm/1")&&!strcmp(c->path,"/v1/music/live"))c->upgrade=MUSIC_LIVE;
             else return -1;
         }
         else if(no_case(line,"Transfer-Encoding"))transfer=1;
@@ -565,12 +621,16 @@ int desk_http_run(Desk *d,volatile int *stopping,char *error){
                     touch_close(d,c);continue;
                 }
             }
+            if(c->rhythm&&(c->rhythm!=rhythm_generation||!rhythm_current(c,now)||!desk_music_ready(d))){client_close(c);continue;}
             if(now>c->deadline||(c->avc&&!cast_owner(d,c))){
 #ifdef DSC_PHONE_VIDEO
             if(c->avc){avc_close(d,c);continue;}
 #endif
             client_close(c);continue;}if(c->output)FD_SET(c->fd,&writefds);else FD_SET(c->fd,&readfds);if(c->fd>maximum)maximum=c->fd;}
         int encoder=desk_input_notify_fd(d),scanout=-1;
+#if defined(__linux__) && defined(DSC_PHONE_VIDEO) && defined(DESK_WITH_ALSA) && defined(DESK_WITH_CURL)
+        if(d->tv)desk_tv_watch(d,&readfds,&writefds,&maximum);
+#endif
 #ifndef _WIN32
         /* Wake on a real panel event, like touch and encoder input. The
          * renderer drains the socket on the next tick; this loop never
@@ -609,6 +669,7 @@ int desk_http_run(Desk *d,volatile int *stopping,char *error){
 #ifdef DSC_PHONE_VIDEO
                 if(c->avc){avc_read(d,c);continue;}
 #endif
+                if(c->rhythm){rhythm_read(d,c);continue;}
                 /* The touch socket is strictly outbound after the upgrade. */
                 if(c->touch_stream){touch_close(d,c);continue;}
                 /* A tiny status/input request should not clear a 1 MiB buffer.

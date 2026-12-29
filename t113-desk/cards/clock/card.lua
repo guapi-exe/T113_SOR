@@ -100,7 +100,10 @@ local function canvas(ctx)
         d.box(id.."-edge",x,y,w,h,primary and enabled~=false and p.fg or p.line,12)
         if not primary or enabled==false then d.box(id.."-fill",x+1,y+1,w-2,h-2,p.panel,11) end
         if glyph then d.icon(id.."-icon",x+(w-22)/2,y+(h-22)/2,22,glyph,ink)
-        else d.text(id.."-text",x+3,y+(h-30)/2,w-6,32,label,22,ink,"center") end
+        else
+            local line=34*scale/sy
+            d.text(id.."-text",x+3,y+(h-line)/2,w-6,line,label,22,ink,"center")
+        end
         if enabled~=false then d.action(id,x,y,w,h,accessible or label,command) end
     end
     function d.header(title,sub,editor)

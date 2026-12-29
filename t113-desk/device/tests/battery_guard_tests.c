@@ -17,7 +17,7 @@ static Fixture setup(int source)
 {
     Fixture f={0};
     f.sample=(BatGuardInput){.source=source,.fresh=1,.vbat_mv=3951,.temperature_dc=-1000,
-        .vbus_mv=source>=POWER ? 5050 : -1, .charge_ma=-1, .brightness=8,.requested=100};
+        .vbus_mv=source>=POWER ? 5050 : -1, .charge_ma=-1};
     return f;
 }
 
@@ -26,12 +26,11 @@ static BatGuardResult sample(Fixture *f)
     BatGuardResult r=bat_guard_update(&f->guard,f->now,&f->sample);
     CHECK(r.limit_reason && r.percent>=-1 && r.percent<=100);
     CHECK(r.brightness_cap>=1 && r.brightness_cap<=100);
-    if (f->sample.source==DATA) CHECK(r.brightness_cap<=35);
+    if (f->sample.source==DATA) CHECK(r.brightness_cap<=15);
     if (f->sample.source==UNKNOWN || !f->sample.fresh) CHECK(r.brightness_cap<=8);
     if (r.unsafe) CHECK(r.derate && r.brightness_cap<=8);
     if (r.percent==100) CHECK(f->sample.full && !f->sample.charging && f->sample.source>=POWER);
-    if (f->sample.requested>=0)
-        f->sample.brightness=f->sample.requested<r.brightness_cap?f->sample.requested:r.brightness_cap;
+    if (f->sample.source==BATTERY) CHECK(r.brightness_cap<=70);
     f->now+=1000;
     return r;
 }
@@ -47,64 +46,46 @@ static void test_sources(void)
 {
     Fixture f=setup(DATA);
     BatGuardResult r=sample(&f);
-    CHECK(r.brightness_cap==8 && WHY(r,"startup"));
-    for (int k=0;k<30;k++) {
-        int prior=r.brightness_cap;
-        r=sample(&f);
-        CHECK(r.brightness_cap>=prior && r.brightness_cap<=prior+2);
-    }
-    CHECK(WHY(r,"data-only") && r.brightness_cap==35 && !r.unsafe);
+    CHECK(WHY(r,"data-only") && r.brightness_cap==15 && !r.unsafe);
     f.sample.source=UNKNOWN;
     r=run(&f,40);
     CHECK(r.brightness_cap==8 && WHY(r,"unknown") && r.derate);
     f.sample.source=BATTERY;
-    CHECK(sample(&f).brightness_cap==8);
-    CHECK(run(&f,30).brightness_cap==100);
+    r=sample(&f);
+    CHECK(r.brightness_cap==70 && WHY(r,"battery-only") && !r.derate);
+    CHECK(run(&f,30).brightness_cap==70);
     f.sample.source=DATA;
-    CHECK(sample(&f).brightness_cap==8);
-    f.sample.source=BOTH; f.sample.vbus_mv=5050; f.sample.idpm=1;
-    r=run(&f,30);
+    CHECK(sample(&f).brightness_cap==15);
+    f.sample.source=BOTH; f.sample.vbus_mv=5050;
+    r=sample(&f);
     CHECK(r.brightness_cap==100 && !r.derate && WHY(r,"none"));
     f.sample.source=POWER;
-    r=run(&f,30);
-    CHECK(r.brightness_cap==100 && !r.derate);
-    f.sample.requested=0; /* a cap must never become a wake command */
-    r=run(&f,15);
-    CHECK(r.brightness_cap==100 && f.sample.brightness==0);
+    CHECK(sample(&f).brightness_cap==100);
     f.sample.source=DATA; f.sample.vbus_mv=-1; f.sample.vdpm=1;
-    CHECK(run(&f,30).brightness_cap==35);
+    CHECK(run(&f,30).brightness_cap==15);
 }
 
 static void test_droop(void)
 {
     Fixture f=setup(DATA);
-    CHECK(run(&f,30).brightness_cap==35);
-    /* V2 observed transient at 35% with only the DATA socket connected. */
+    CHECK(run(&f,30).brightness_cap==15);
+    /* A load change on the battery sense channel is not a DATA rail fault. */
     f.sample.vbat_mv=3863;
     BatGuardResult r=sample(&f);
-    CHECK(WHY(r,"sag") && r.brightness_cap==8 && r.derate);
-    f.sample.vbat_mv=3951;
-    for (int k=1;k<15;k++) CHECK(sample(&f).brightness_cap==8);
-    r=run(&f,180);
-    CHECK(WHY(r,"sag") && r.brightness_cap==20);
+    CHECK(WHY(r,"data-only") && r.brightness_cap==15 && !r.derate);
     f.sample.source=POWER; f.sample.vbus_mv=5050;
-    CHECK(run(&f,30).brightness_cap==100);
+    CHECK(sample(&f).brightness_cap==100);
     f.sample.vdpm=1;
     r=sample(&f);
     CHECK(WHY(r,"sag") && r.derate && r.brightness_cap==8);
     f.sample.vdpm=0;
-    CHECK(run(&f,12).brightness_cap==8);
-    r=sample(&f);
-    CHECK(r.brightness_cap<=13);
-    CHECK(run(&f,40).brightness_cap==100);
+    for (int k=1;k<15;k++) CHECK(sample(&f).brightness_cap==8);
+    CHECK(sample(&f).brightness_cap==100);
     f.sample.vbus_mv=4750;
     r=sample(&f);
-    CHECK(r.brightness_cap<=8 && WHY(r,"sag"));
-    f.sample.vbus_mv=4850; f.sample.idpm=1;
-    r=run(&f,40);
-    CHECK(WHY(r,"sag") && r.brightness_cap<=8);
-    f.sample.vbus_mv=5050;
-    CHECK(run(&f,40).brightness_cap==100);
+    CHECK(r.brightness_cap==8 && WHY(r,"sag"));
+    f.sample.vbus_mv=4850;
+    CHECK(run(&f,15).brightness_cap==100);
     f.sample.vbus_mv=-1;
     r=sample(&f);
     CHECK(r.unsafe && WHY(r,"sensor-fault"));
@@ -113,8 +94,8 @@ static void test_droop(void)
     for (int k=1;k<=4;k++) {
         f.sample.vbat_mv-=25;
         r=sample(&f);
+        CHECK(WHY(r,"battery-only") && r.brightness_cap==70);
     }
-    CHECK(WHY(r,"sag") && r.brightness_cap==8);
 }
 
 static void test_cell(void)
@@ -127,14 +108,14 @@ static void test_cell(void)
     CHECK(run(&f,30).brightness_cap==20);
     f.sample.vbat_mv=3660;
     CHECK(run(&f,11).brightness_cap==20);
-    CHECK(run(&f,30).brightness_cap==100);
+    CHECK(run(&f,30).brightness_cap==70);
     f.sample.vbat_mv=3320;
     r=sample(&f);
     CHECK(r.brightness_cap==8 && WHY(r,"critical-battery"));
     f.sample.vbat_mv=3460;
     CHECK(run(&f,30).brightness_cap==8);
     f.sample.vbat_mv=3655;
-    CHECK(run(&f,40).brightness_cap==100);
+    CHECK(run(&f,40).brightness_cap==70);
     f.sample.vbat_mv=4300;
     r=sample(&f);
     CHECK(r.unsafe && WHY(r,"charger-fault") && r.percent==-1);
@@ -142,7 +123,13 @@ static void test_cell(void)
 
 static void test_heat(void)
 {
-    Fixture f=setup(POWER);
+    /* A 20% thermal ceiling must not raise DATA above 15%. */
+    Fixture f=setup(DATA);
+    f.sample.ntc=BAT_GUARD_NTC_WARM;
+    CHECK(sample(&f).brightness_cap==15);
+    f.sample.ntc=BAT_GUARD_NTC_HOT;
+    CHECK(sample(&f).brightness_cap==8);
+    f=setup(POWER);
     f.sample.temperature_dc=500;
     CHECK(run(&f,30).brightness_cap==100); /* unverified TS cannot become degrees */
     f.sample.temp_verified=1; f.sample.temperature_dc=405;
@@ -203,13 +190,11 @@ static void test_estimate_and_gaps(void)
     r=sample(&f);
     CHECK(r.percent==-1 && r.derate && WHY(r,"sensor-fault"));
     f.sample.fresh=1; f.sample.full=0;
-    CHECK(run(&f,10).brightness_cap==8);
-    CHECK(run(&f,60).brightness_cap==100);
+    CHECK(sample(&f).brightness_cap==70);
     f.now+=5000;
-    CHECK(run(&f,15).brightness_cap==8);
-    CHECK(run(&f,30).brightness_cap==100);
+    CHECK(sample(&f).brightness_cap==70);
     f.now=1;
-    CHECK(sample(&f).brightness_cap==8);
+    CHECK(sample(&f).brightness_cap==70);
     f.sample.vbat_mv=0;
     r=sample(&f);
     CHECK(r.percent==-1 && r.brightness_cap==8);
@@ -227,7 +212,7 @@ static void test_estimate_and_gaps(void)
 static void test_recovery_overlap(void)
 {
     Fixture f=setup(DATA);
-    CHECK(run(&f,30).brightness_cap==35);
+    CHECK(run(&f,30).brightness_cap==15);
     f.sample.source=BATTERY; f.sample.rail_drop=1;
     BatGuardResult r=sample(&f);
     CHECK(r.brightness_cap==8 && WHY(r,"sag"));
@@ -236,7 +221,7 @@ static void test_recovery_overlap(void)
         r=sample(&f);
         CHECK(r.brightness_cap==8 && WHY(r,"sag"));
     }
-    CHECK(run(&f,120).brightness_cap==20);
+    CHECK(sample(&f).brightness_cap==15);
     f.sample.source=POWER; f.sample.vbus_mv=5050;
     CHECK(run(&f,30).brightness_cap==100);
     f.sample.thermal=1;
@@ -255,15 +240,14 @@ static void test_recovery_overlap(void)
     CHECK(sample(&f).unsafe);
     f.sample.fault=0;
     r=run(&f,40);
-    CHECK(!r.unsafe && r.brightness_cap==8 && WHY(r,"critical-battery"));
+    CHECK(!r.unsafe && r.brightness_cap==100 && r.derate);
+    f.sample.source=BATTERY;
+    r=sample(&f);
+    CHECK(r.brightness_cap==8 && WHY(r,"critical-battery"));
     f.sample.vbat_mv=3951;
-    CHECK(run(&f,40).brightness_cap==100);
+    CHECK(run(&f,40).brightness_cap==70);
     f.now+=7200000;
-    for (int k=0;k<15;k++) {
-        r=sample(&f);
-        CHECK(r.brightness_cap==8 && r.derate);
-    }
-    CHECK(run(&f,40).brightness_cap==100);
+    CHECK(sample(&f).brightness_cap==70);
 }
 
 int main(void)

@@ -77,7 +77,7 @@ local function canvas(ctx)
     local d={p=p,scene=scene,small=small,w=ctx.width/sx,h=ctx.height/sy,low=mode=='compact',high=mode=='detailed'}
     function d.node(n)
         n.x,n.y,n.width,n.height=n.x*sx,(n.y+(d.footer or 0))*sy,n.width*sx,n.height*sy
-        for _,key in ipairs({"fontSize","radius","focusInset","strokeWidth"}) do if n[key] then n[key]=n[key]*scale end end
+        for _,key in ipairs({"fontSize","radius","focusInset","strokeWidth","knobRadius"}) do if n[key] then n[key]=n[key]*scale end end
         scene.nodes[#scene.nodes+1]=n
     end
     function d.text(id,x,y,w,h,value,size,color,align)
@@ -108,7 +108,7 @@ local function canvas(ctx)
         if not small then
             d.footer=0
             local a=focus or {x=18,y=12,w=96,h=44}
-            d.node({id="encoder-focus",type="rect",x=a.x+3,y=a.y+3,width=a.w-6,height=a.h-6,color=p.green,radius=43,opacity=focus and .16 or 0,motion="action-focus",focusInset=3})
+            d.node({id="encoder-focus",type="rect",x=a.x+3,y=a.y+3,width=a.w-6,height=a.h-6,color=p.fg,radius=11,opacity=focus and .12 or 0,motion="action-focus",focusInset=3})
         end
         return scene
     end
@@ -116,9 +116,11 @@ local function canvas(ctx)
 end
 local function trim(text,limit)
     local n=0
-    text=tostring(text or "")
+    -- Device scripts only support literal search patterns.
+    text=tostring(text or ""):gsub("\r"," "):gsub("\n"," "):gsub("\t"," ")
     for i,c in utf8.codes(text) do
-        n=n+(c<128 and .62 or 1)
+        local wide=c>=128 or c==87 or c==77 or c==119 or c==109 or c==64 or c==37
+        n=n+(wide and 1 or c>=65 and c<=90 and .74 or .62)
         if n>limit-.9 then return text:sub(1,i-1).."…" end
     end
     return text
@@ -131,54 +133,51 @@ local function render(ctx)
     local d=canvas(ctx)
     local m=ctx.music or {}
     local p=d.p
-    local remote,online=m.remote,m.online
-    local active=m.title and m.title~=""
-    local song=active and m.title or remote and (m.connected and "等待播放" or "等待电脑连接") or online and "在线音乐" or "本机音乐"
-    local artist=m.artist and m.artist~="" and m.artist or (remote and "电脑播放" or online and "Audius" or active and "本地曲库" or "TF 卡 · Music")
-    local source=remote and (d.high and m.source and m.source~="" and ("电脑 · "..trim(m.source,8)) or "电脑") or online and "在线 · Audius" or "本机"
-    local page=m.page or 0
+    local remote=m.remote~=false
     local disconnected=remote and not m.connected
-    local message=m.message and m.message~="" and m.message or disconnected and active and "电脑已断开连接"
+    local active=not disconnected and m.title and m.title~=""
+    local song=active and m.title or disconnected and "等待电脑连接" or remote and ((m.playing or m.capture) and "电脑音频" or "等待播放") or "本机音乐"
+    local source=remote and "电脑" or "本机"
+    local artist=active and m.artist and m.artist~="" and m.artist or remote and (disconnected and "打开电脑上的 DSC" or m.source and m.source~="" and m.source or "系统音频") or active and "本地曲库" or "TF 卡 · Music"
+    local page=m.page or 0
+    local message=m.message and m.message~="" and m.message
     local knownPos=type(m.positionMs)=="number" and m.positionMs>=0
     local dur,pos=math.max(0,m.durationMs or 0),knownPos and m.positionMs or 0
     if dur>0 then pos=math.min(dur,pos) end
     local lines=m.lines or {}
     local cue=lines[m.line or 0]
     local lyric=cue and cue.text~="" and cue.text
-    local state=disconnected and "离线" or m.searching and "获取曲目中" or m.buffering and "正在缓冲" or m.playing and "正在播放" or active and online and knownPos and pos==0 and "待播放" or active and "已暂停" or "未播放"
+    local state=disconnected and "离线" or m.buffering and "正在缓冲" or m.playing and "正在播放" or active and "已暂停" or remote and "已连接" or "未播放"
     local rate=active and (m.kbps or 0)>0 and ((m.approximate and "≈" or "")..string.format("%.0f kbps",m.kbps)) or ""
     if d.high and rate~="" and not disconnected and (not d.small or not DSC or DSC.field(ctx,4)) then state=rate.."   ·   "..state end
-    -- The latest peaks face the play button. Keep meter nodes non-interactive.
-    local function waves(cx,cy,gap,width,overlay)
-        local rows=m.levels
-        if d.low or not (m.playing and rows and rows[1] and rows[2]) then return end
-        local n=width<90 and 12 or 24
+    -- Two fixed plots remain bound while audio starts or falls silent. The
+    -- native renderer updates their pixels between metadata snapshots.
+    local function waves(cx,cy,gap,width,height,labels)
+        local rows=not disconnected and m.levels or {}
         for c=1,2 do
             local left=c==1
             local x=left and cx-gap-width or cx+gap
             local label=left and "L" or "R"
-            local color=left and (overlay and "#8BE3BE" or p.green) or ((overlay or ctx.theme~="light") and "#87B8F4" or "#386C9F")
-            local values={}
-            for i=1,n do
-                local value=rows[c][i] or 0
-                values[left and n-i+1 or i]=math.max(.055,value/255)
+            local values,row={},rows[c] or {}
+            for i=1,24 do
+                values[left and 25-i or i]=math.max(0,math.min(1,(row[i] or 0)/255))
             end
-            d.node({id="level-"..label,type="bars",centered=true,x=x,y=cy-19,width=width,height=38,values=values,color=color,radius=2})
-            d.text("side-"..label,left and x-24 or x+width+3,cy-14,21,28,label,14,overlay and "#FFFFFF" or p.muted,"center")
+            d.box("axis-"..label,x,cy-1,width,2,p.line,1)
+            d.node({id="level-"..label,type="bars",centered=true,x=x,y=cy-height/2,width=width,height=height,values=values,color=left and p.green or p.blue,radius=width/72})
+            if labels then d.text("side-"..label,left and x-32 or x+width+10,cy-14,22,28,label,16,p.muted,"center") end
         end
     end
     local function progress(x,y,w,h)
-        d.box("track",x,y,w,h,p.line,h/2)
-        local fill=dur>0 and math.max(0,math.min(1,pos/dur))*w or 0
-        if dur>0 and fill>1 then d.box("played",x,y,fill,h,p.green,h/2) end
-        if not d.small and m.seek and dur>0 then
-            if knownPos then d.box("knob",x+fill-7,y+h/2-7,14,14,p.fg,7) end
+        local scrub=not d.small and m.seek and dur>0 and not disconnected
+        d.node({id="track",type="progress",x=x,y=y,width=w,height=h,value=dur>0 and pos/dur or 0,
+                color=p.green,background=p.line,radius=h/2,knobRadius=scrub and knownPos and 7 or nil})
+        if scrub then
             d.action("seek",x,y-20,w,45,"调整进度")
         end
     end
     -- Static sleeve, crisp even when reduced to a grid tile.
     local function record(x,y,a,sleeve)
-        if (m.artRevision or 0)>0 then
+        if not disconnected and (m.artRevision or 0)>0 then
             -- All grooves are behind the art, with no texture copies or timers.
             if sleeve then
                 local cx,cy=x+a*.70,y+a*.50
@@ -208,33 +207,33 @@ local function render(ctx)
     end
     if d.small then
         local w,h=d.w,d.h
-        local stack=h>=420
+        local stack=h>=425
         local showArtist=not d.low and (not DSC or DSC.field(ctx,1))
-        local hasTime=active and dur>0 and knownPos and not disconnected and not d.low and (not DSC or DSC.field(ctx,3))
-        local bottom=h-(hasTime and (d.high and 58 or 38) or 18)
-        local side=stack and math.min(350,bottom-207) or math.min(167,bottom-60,w*.29)
-        local tx=stack and 20 or 38+side*1.16
+        local hasTime=active and dur>0 and knownPos and not d.low and (not DSC or DSC.field(ctx,3))
+        local line=message or (active and d.high and (not DSC or DSC.field(ctx,2)) and lyric)
+        local bottom=h-(hasTime and 47 or 16)
+        local wh=math.min(stack and 170 or 95,h*(stack and .26 or .23))
+        local top=bottom-wh-9
+        local textH=40+(showArtist and 30 or 0)+(line and 30 or 0)
+        local side=stack and math.min(250,top-66-textH) or math.min(145,top-58,w*.27)
+        local tx=stack and 20 or 39+side
         local tw=w-tx-20
-        local top=stack and 65+side or 48
         local align=stack and "center" or "left"
-        local station=online and m.station and ({"本屏收藏","日落慢拍","夜行列车","海风假日"})[m.station+1]
-        local hint=not active and (remote and "在电脑上播放音乐" or online and (m.searching and "正在连接 Audius" or m.station==0 and "还没有收藏的歌曲" or "暂无曲目") or "打开曲库或连接电脑")
-        local line=message or d.high and ((not DSC or DSC.field(ctx,2)) and lyric or hint or station or (dur==0 or not knownPos) and "等待播放进度")
-        local y=(top+bottom-(showArtist and 76 or 42)-(line and 36 or 0))/2
+        local py=stack and (top+46-side-textH)/2 or (top+49-side)/2
+        local y=stack and py+side+8 or (top+49-textH)/2
         d.icon("note",20,18,21,"music",p.fg)
-        d.text("caption",48,12,65,32,"音乐",20)
-        local origin=remote and "电脑" or online and "在线" or "本机"
-        d.text("playing",118,14,w-138,28,origin.."   ·   "..state,16,disconnected and p.amber or m.playing and p.green or p.muted,"right")
-        record(stack and (w-side)/2 or 20,stack and 55 or (48+bottom-side)/2,side,not stack)
-        d.text("song",tx,y,tw,42,trim(song,tw/29),28,p.fg,align)
-        if showArtist then d.text("artist",tx,y+43,tw,30,trim(artist,tw/19),18,p.muted,align) end
-        if line then d.text("lyric",tx,y+(showArtist and 77 or 44),tw,32,trim(line,tw/20),19,message and p.amber or p.fg,align) end
+        d.text("caption",48,12,82,32,"音乐",20)
+        local origin=remote and m.speakerActive and "音箱" or source
+        d.text("playing",130,14,w-150,28,origin.."   ·   "..state,16,disconnected and p.amber or m.playing and p.green or p.muted,"right")
+        record(stack and (w-side)/2 or 20,py,side)
+        d.text("song",tx,y,tw,40,trim(song,tw/27),26,p.fg,align)
+        if showArtist then d.text("artist",tx,y+40,tw,30,trim(artist,tw/19),18,p.muted,align) end
+        if line then d.text("lyric",tx,y+(showArtist and 70 or 40),tw,30,trim(line,tw/18),17,message and p.amber or p.fg,align) end
+        waves(w/2,bottom-wh/2,4,w/2-24,wh,false)
         if hasTime then
-            progress(20,bottom+9,w-40,5)
-            if d.high then
-                d.text("elapsed",20,bottom+19,130,28,time(pos),16,p.muted)
-                d.text("duration",w-150,bottom+19,130,28,time(dur),16,p.muted,"right")
-            end
+            progress(86,h-25,w-172,4)
+            d.text("elapsed",20,h-37,64,28,time(pos),16,p.muted)
+            d.text("duration",w-84,h-37,64,28,time(dur),16,p.muted,"right")
         end
         return d.finish()
     end
@@ -245,106 +244,6 @@ local function render(ctx)
         d.text(id.."-name",x+(icon and 30 or 0),by+10,bw-(icon and 30 or 0),29,label,17,p.fg,"center")
         d.action(id,x,by,bw,46,label)
     end
-    -- Online is a dedicated radio desk. Keep the banner, actions and scrub
-    -- surface stable when a station changes, even before its reply arrives.
-    if online and m.station~=nil then
-        local station=m.station
-        local names={"本屏收藏","日落慢拍","夜行列车","海风假日"}
-        local tags={"MY MUSIC","LO-FI","SYNTHWAVE","BOSSA NOVA"}
-        local n=m.count or 0
-        local waiting=m.searching
-        local white="#FFFFFF"
-        local quiet="#E7E6F1"
-        local ink="#191C2E"
-        local by=tall and 104 or 75
-        local function pill(id,x,y,width,label,icon)
-            d.box(id.."-pad",x,y,width,48,white,24)
-            d.icon(id.."-icon",x+18,y+13,22,icon,ink)
-            d.text(id.."-label",x+43,y+10,width-54,30,label,18,ink,"center")
-            d.action(id,x,y,width,48,label)
-        end
-        d.header("音乐",nil,false)
-        d.text("status",296,19,537,34,trim(message or (waiting and "正在获取曲目" or d.low and state or "Audius   ·   "..state),28),17,message and p.amber or m.playing and p.green or p.muted,"right")
-        local mode=({"顺序播放","列表循环","单曲循环"})[(m.loop or 0)+1]
-        button("repeat",855,11,141,mode,m.loop==2 and "repeat-1" or m.loop==1 and "repeat" or "list")
-        d.node({id="music-cover",type="rect",x=28,y=by,width=968,height=266,color=ink,radius=21,revision=m.bannerRevision or 0})
-        d.icon("radio-logo",64,by+27,21,"disc-3",quiet)
-        d.text("radio-tag",94,by+24,370,28,d.high and (station==0 and "MY MUSIC" or names[station+1].."    /    "..tags[station+1]) or names[station+1],16,quiet)
-        local title=active and song or waiting and names[station+1] or station==0 and "本屏收藏" or "暂时没有曲目"
-        local titleSize=utf8.len(title)>13 and 30 or 38
-        d.text("song",62,by+65,435,58,trim(title,429/titleSize),titleSize,white)
-        d.text("artist",65,by+124,419,34,active and trim(artist,20) or waiting and "正在连接 Audius…" or station==0 and "选择电台，收藏喜欢的歌" or "请重试或选择其他电台",19,quiet)
-        if active then
-            pill("toggle",63,by+187,124,m.buffering and "取消" or m.playing and "暂停" or "播放",m.playing and "pause" or "play")
-            for i,item in ipairs({{"previous","上一首","skip-back",m.previous},{"next","下一首","skip-forward",m.next}}) do
-                local x=146+i*57
-                d.icon(item[1].."-icon",x+11,by+198,26,item[3],item[4] and white or "#888898")
-                if item[4] then d.action(item[1],x,by+187,48,48,item[2]) end
-            end
-            if not d.low and m.playing and m.levels then
-                d.node({id="levels-back",type="rect",x=587,y=by+183,width=374,height=56,color="#090B19",opacity=.70,radius=19})
-                waves(774,by+211,8,144,true)
-            end
-            local id=station==0 and "unfavorite" or "radio-save"
-            local label=station==0 and "移除收藏" or m.saved and "取消收藏" or "加入收藏"
-            d.node({id="save-pad",type="rect",x=329,y=by+187,width=119,height=48,color="#090B19",opacity=.56,radius=24})
-            d.text("save-text",329,by+197,119,30,label,17,white,"center")
-            d.action(id,329,by+187,119,48,label)
-        elseif not waiting then
-            if station==0 then pill("radio-start",63,by+187,157,"发现音乐","music")
-            else pill("radio-retry",63,by+187,119,"重试","refresh-cw") end
-        end
-        local line=by+(tall and 313 or 296)
-        progress(98,line,828,5)
-        d.text("elapsed",28,line-11,65,30,active and knownPos and time(pos) or "—",16,p.muted)
-        d.text("duration",930,line-11,66,30,dur>0 and time(dur) or "—",16,p.muted,"right")
-        local ty=line+(tall and 51 or 31)
-        local tabs={28,193,327,461}
-        local lens={154,123,123,123}
-        d.box("radio-active",tabs[station+1],ty,lens[station+1],47,p.select,24,"selection")
-        for i,name in ipairs(names) do
-            local id="radio-"..(i-1)
-            d.text(id.."-label",tabs[i],ty+10,lens[i],29,i==1 and name.."  "..(m.favorites or 0) or name,18,station+1==i and p.fg or p.muted,"center")
-            d.action(id,tabs[i],ty,lens[i],47,name)
-        end
-        if n>6 then
-            if page>0 then button("earlier",720,ty,99,"上一页") end
-            d.text("page",820,ty+10,75,29,(page+1).." / "..math.ceil(n/6),16,p.muted,"center")
-            if (page+1)*6<n then button("later",897,ty,99,"下一页") end
-        elseif n>0 then d.text("number",806,ty+10,180,29,n.." 首",17,p.muted,"right") end
-        local start=ty+(tall and 70 or 59)
-        local rowh=tall and 115 or 77
-        local columns=(tall or n<=3) and 1 or 2
-        local width=columns==1 and 968 or 472
-        if n==0 then
-            local cy=start+(tall and 286 or 61)
-            d.icon("empty-icon",490,cy,44,"music",p.muted)
-            d.text("hint",55,cy+63,914,40,waiting and "正在加载曲目…" or station==0 and "点上方电台选歌，或在「电脑」页收藏歌曲" or "点「重试」重新获取电台曲目",19,p.muted,"center")
-        end
-        for i,file in ipairs(m.tracks or {}) do
-            local idx=page*6+i-1
-            local id="song-"..idx
-            local x=28+((i-1)%columns)*496
-            local y=start+math.floor((i-1)/columns)*rowh
-            local selected=idx==m.selected
-            local part=file:find(" · ",1,true)
-            local name=part and file:sub(1,part-1) or file
-            local author=part and file:sub(part+4) or "Audius"
-            local sw=width-(d.high and 152 or 82)
-            local cy=y+rowh/2-3
-            if selected then d.box(id.."-bg",x,y,width,rowh-6,ctx.theme=="light" and "#E0F0E9" or "#21332D",14) end
-            if selected then d.icon(id.."-icon",x+18,cy-12,24,"disc-3",p.green)
-            else d.text(id.."-number",x+10,cy-12,40,25,string.format("%02d",idx+1),16,p.muted,"center") end
-            d.text(id.."-title",x+58,cy-(d.low and 15 or 27),sw,31,trim(name,sw/20),20,selected and p.green or p.fg)
-            if not d.low then d.text(id.."-artist",x+58,cy+4,sw,25,trim(author,sw/16),16,p.muted) end
-            local ms=m.lengths and m.lengths[i] or 0
-            if d.high and ms>0 then d.text(id.."-time",x+width-90,cy-14,70,30,time(ms),16,p.muted,"right") end
-            d.action(id,x,y,width,rowh-6,trim(file,19))
-        end
-        d.footer=tall and 592 or 0
-        detail_tabs(d,ctx.theme,{{"local","本机"},{"online","在线"},{"computer","电脑"}},"online","","music-tab")
-        return d.finish()
-    end
     local lyrics=active and #lines>0 and not m.queue and (not remote or dur>0)
     local large=lyrics and m.large
     -- One fixed transport rail for the cover, queue and large lyrics.
@@ -353,11 +252,13 @@ local function render(ctx)
     local rw=996-right
     local top=tall and not large and 530 or 78
     local rh=rail-top-24
-    d.header("音乐",nil,false)
+    d.header(remote and "音乐律动" or "本机音乐",nil,false)
     local status=message or d.low and state or source.."  ·  "..state
-    d.text("status",288,23,lyrics and 548 or 704,32,trim(status,lyrics and 31 or 39),17,(message or disconnected) and p.amber or m.playing and p.green or p.muted,"right")
-    if lyrics then button("large",857,11,139,large and "封面与歌词" or "大字歌词") end
-    if not lyrics then
+    local match=remote and not lyrics and active and dur>0 and m.artist and m.artist~=""
+    local statusWidth=(lyrics or match) and 548 or 704
+    d.text("status",288,23,statusWidth,32,trim(status,statusWidth/18),17,(message or disconnected) and p.amber or m.playing and p.green or p.muted,"right")
+    if lyrics then button("large",857,11,139,large and (remote and "返回律动" or "封面与歌词") or "大字歌词") end
+    if not lyrics and not remote then
         d.box("verses",right,top,rw,rh,p.panel,22)
     end
     local function control(id,label,x,cy,s,icon,enabled,main)
@@ -374,9 +275,25 @@ local function render(ctx)
     local controls=rail+84
     local mode=({"顺序播放","列表循环","单曲循环"})[(m.loop or 0)+1]
     local modeIcon=m.loop==2 and "repeat-1" or m.loop==1 and "repeat" or "list"
-    if large then
+    if remote and not large then
+        local a=tall and 266 or 134
+        local tx,ty=tall and 58 or 210,tall and 386 or 117
+        local tw=tall and 908 or 725
+        local align=tall and "center" or "left"
+        record(tall and (1024-a)/2 or 50,tall and 94 or 102,a)
+        d.text("song",tx,ty,tw,65,trim(song,tw/43),41,p.fg,align)
+        d.text("artist",tx,ty+66,tw,40,trim(artist,tw/23),22,p.muted,align)
+        waves(512,tall and 752 or 354,7,440,tall and 440 or 190,true)
+        local ly=tall and 997 or 463
+        if lyrics then
+            d.text("word-3",46,ly,932,39,trim(lyric or "",932/26),25,p.fg,"center")
+            d.text("word-3-tr",46,ly+36,932,28,trim(cue and cue.translation or "",932/18),17,p.muted,"center")
+        elseif not disconnected and m.playing and m.capture==false and not m.levels then
+            d.text("no-audio",46,ly+6,932,36,"电脑音频采集不可用",20,p.amber,"center")
+        end
+    elseif large then
         record(36,controls-31,62)
-        local textWidth=not d.low and m.levels and 140 or 212
+        local textWidth=212
         d.text("song",114,controls-31,textWidth,33,trim(song,textWidth/21),21)
         d.text("artist",114,controls+3,textWidth,28,trim(artist,textWidth/16),16,p.muted)
     else
@@ -390,20 +307,37 @@ local function render(ctx)
         d.text("song",tx,py+a+18,tw,49,trim(song,tw/30),29,p.fg,align)
         d.text("artist",tx,py+a+67,tw,32,trim(artist,tw/19),18,p.muted,align)
     end
-    progress(104,rail,816,5)
-    d.text("elapsed",28,rail-12,70,31,active and knownPos and dur>0 and time(pos) or "—",17,p.muted)
-    d.text("duration",926,rail-12,70,31,dur>0 and time(dur) or "—",17,p.muted,"right")
+    if not remote or (not disconnected and dur>0) then
+        progress(104,rail,816,5)
+        d.text("elapsed",28,rail-12,70,31,knownPos and dur>0 and time(pos) or "—",17,p.muted)
+        d.text("duration",926,rail-12,70,31,dur>0 and time(dur) or "—",17,p.muted,"right")
+    end
     keys(512,controls,108)
-    waves(512,controls,156,large and 72 or 144,false)
-    if remote and m.canSave then
-        button("favorite",842,controls-23,154,m.saved and "取消收藏" or "收藏到本屏")
-    elseif not remote and (m.count or 0)>0 then
+    if remote then
+        if not large then
+            local kind=disconnected and "未连接" or m.spectrum and "立体声频谱" or m.capture and "等待声音" or m.levels and "立体声电平" or "系统音频"
+            d.icon("input-icon",40,controls-13,26,"monitor",p.muted)
+            d.text("input",79,controls-16,220,32,kind,18,p.muted)
+        end
+        if match then
+            button("lyrics",857,11,139,"匹配歌词","refresh-cw")
+        end
+        local label=m.speaker and (m.speakerActive and "音箱播放中" or "音箱待机") or "音箱已关闭"
+        local cy=controls
+        d.box("speaker-surface",773,cy-29,223,58,p.rail,15)
+        d.icon("speaker-icon",792,cy-12,24,m.speaker and "volume-2" or "volume-x",m.speakerActive and p.green or p.muted)
+        d.text("speaker-label",826,cy-15,99,32,label,17,p.fg)
+        d.box("speaker-track",930,cy-14,49,28,m.speaker and p.green or p.line,14)
+        d.box("speaker-switch",m.speaker and 954 or 933,cy-11,22,22,"#FFFFFF",11,"selection")
+        d.action("speaker",773,cy-29,223,58,m.speaker and "关闭音箱" or m.speakerAllowed and "开启音箱" or "请求开启音箱")
+    elseif (m.count or 0)>0 then
+        if not large then waves(512,controls,184,116,46,true) end
         if not large then button("repeat",28,controls-23,145,mode,modeIcon) end
         button("library",850,controls-23,146,m.queue and "返回播放" or "曲库",m.queue and "music" or "library")
     end
     local x=right+27
-    if not lyrics then
-        local title=m.queue and (online and "本屏收藏" or "曲库") or active and "歌词" or remote and "电脑音乐" or "本机音乐"
+    if not remote and not lyrics then
+        local title=m.queue and "曲库" or active and "歌词" or "本机音乐"
         d.text("section",x,top+17,rw-219,35,title,21)
         if m.queue then
             local count=m.count or 0
@@ -411,7 +345,7 @@ local function render(ctx)
             d.text("counter",right+rw-210,top+19,182,30,number.." / "..count..(m.limited and "+" or ""),17,p.muted,"right")
         end
     end
-    if m.queue then
+    if not remote and m.queue then
         local height=(rh-133)/6
         for i,file in ipairs(m.tracks or {}) do
             local idx=page*6+i-1
@@ -420,30 +354,23 @@ local function render(ctx)
             if idx==m.selected then d.box(id.."-bg",right+17,ty,rw-34,height-4,p.select,12) end
             if idx==m.selected then d.icon(id.."-disc",x+7,ty+height/2-13,22,"disc-3",p.green)
             else d.text(id.."-n",x+5,ty+height/2-16,50,27,string.format("%02d",idx+1),16,p.muted) end
-            d.text(id.."-title",x+55,ty+height/2-20,rw-128,35,trim(online and file or file:sub(1,file:sub(-5,-5)=="." and -6 or -5),(rw-128)/20),19,idx==m.selected and p.green or p.fg)
+            d.text(id.."-title",x+55,ty+height/2-20,rw-128,35,trim(file:sub(1,file:sub(-5,-5)=="." and -6 or -5),(rw-128)/20),19,idx==m.selected and p.green or p.fg)
             d.action(id,right+17,ty,rw-34,height-4,trim(file,19))
         end
         local by=top+rh-61
         if page>0 then button("earlier",x,by,98,"上一页") end
         if (page+1)*6<(m.count or 0) then button("later",right+rw-125,by,98,"下一页") end
-        if online then
-            if active and math.floor((m.selected or 0)/6)==page then button("unfavorite",right+rw/2-69,by,138,"移除当前歌曲") end
-        else button("scan",right+rw/2-65,by,130,"重新扫描","refresh-cw") end
-    elseif not active then
-        d.icon("empty-icon",right+rw/2-34,top+rh/2-108,68,remote and "monitor" or "music",p.muted)
-        local hint=remote and (m.connected and "在电脑上播放一首歌" or "打开电脑上的 DSC 并连接屏幕") or online and "还没有收藏的歌曲" or "将歌曲放进 TF 卡的 Music 文件夹"
+        button("scan",right+rw/2-65,by,130,"重新扫描","refresh-cw")
+    elseif not remote and not active then
+        d.icon("empty-icon",right+rw/2-34,top+rh/2-108,68,"music",p.muted)
+        local hint="将歌曲放进 TF 卡的 Music 文件夹"
         d.text("empty-hint",x,top+rh/2-4,rw-54,42,hint,22,p.fg,"center")
-        if d.high then d.text("empty-sub",x,top+rh/2+46,rw-54,38,remote and "支持接入系统媒体控制的播放器" or online and "电脑播放 Audius 歌曲后，在「电脑」页收藏" or "MP3、FLAC、WAV  ·  同名 LRC 歌词",17,p.muted,"center") end
-        if not remote and not online then button("scan",right+rw/2-77,top+rh/2+105,154,"扫描歌曲","refresh-cw") end
-    else
-        if remote and dur==0 then
-            d.text("no-position",x,top+rh/2-26,rw-54,45,"播放器未提供播放进度",22,p.muted,"center")
-        elseif #lines==0 then
+        if d.high then d.text("empty-sub",x,top+rh/2+46,rw-54,38,"MP3、FLAC、WAV  ·  同名 LRC 歌词",17,p.muted,"center") end
+        button("scan",right+rw/2-77,top+rh/2+105,154,"扫描歌曲","refresh-cw")
+    elseif not remote or large then
+        if #lines==0 then
             d.text("no-lyrics",x,top+rh/2-48,rw-54,42,"暂无同步歌词",25,p.fg,"center")
-            if not d.low then d.text("lyrics-hint",x,top+rh/2+3,rw-54,34,remote and "可按歌曲名和歌手查询 LRCLIB" or "把同名 .lrc 文件放在歌曲旁边",17,p.muted,"center") end
-            if remote and m.connected and m.artist and m.artist~="" then
-                button("lyrics",right+rw/2-85,top+rh/2+72,170,"在线匹配歌词","refresh-cw")
-            end
+            if not d.low then d.text("lyrics-hint",x,top+rh/2+3,rw-54,34,"把同名 .lrc 文件放在歌曲旁边",17,p.muted,"center") end
         else
             local offset=tall and (large and 111 or 24) or 0
             local step=(rh-offset*2)/5
@@ -470,7 +397,7 @@ local function render(ctx)
         end
     end
     d.footer=tall and 592 or 0
-    detail_tabs(d,ctx.theme,{{"local","本机"},{"online","在线"},{"computer","电脑"}},remote and "computer" or online and "online" or "local","","music-tab")
+    detail_tabs(d,ctx.theme,{{"computer","电脑律动"},{"local","本机音乐"}},remote and "computer" or "local","","music-tab")
     return d.finish()
 end
 local entry={render=render}

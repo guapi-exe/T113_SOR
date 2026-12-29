@@ -2,13 +2,14 @@
  * pointer_lock under mx, but the cursor thread never needs the decoder lock. */
 #include <pthread.h>
 #include "video.h"
+#include "native_scanout.h"
 #include "cursor_geometry.h"
 static pthread_mutex_t pointer_lock=PTHREAD_MUTEX_INITIALIZER;
 enum { SIDE=CURSOR_MAX, BUFFER_COUNT=3, CURSOR_PERIOD_US=16667, VIDEO_GRACE_US=21000 };
 static struct {
     uint32_t *buf[BUFFER_COUNT],shape[SIDE*SIDE];
     uintptr_t address[BUFFER_COUNT];
-    int active,granted,visible,ready,slot,deg,dirty,error,direct,pending,anchored;
+    int active,granted,visible,ready,slot,deg,dirty,error,direct,pending,anchored,video_bound;
     unsigned width,height,hx,hy,x,y,updates,shapes,rx,batch,timer,merged,lag;
     uint64_t video_us,present_us,received_us,deadline_us;
 } pointer;
@@ -38,6 +39,25 @@ static int set_layers(int fd,struct disp_layer_config *layers,unsigned count){
  * when video is healthy. A transparent constant fixes the pipe at native
  * size only over VI video. Never stack it over fb0: the T113 mixer
  * replaces the entire RGB565 menu/desktop with black in that combination. */
+static struct disp_layer_config cursor_bounds_config(void){
+    struct disp_layer_config layer={.channel=1,.layer_id=UI_BOUNDS_LAYER,.enable=1};
+    layer.info.id=0x113e1;layer.info.zorder=21;
+    layer.info.mode=LAYER_MODE_COLOR;layer.info.color=0;
+    layer.info.alpha_mode=1;layer.info.alpha_value=0;
+    layer.info.screen_win=(struct disp_rect){0,0,2048,1536};
+    layer.info.fb.size[0]=(struct disp_rectsz){2048,1536};
+    layer.info.fb.crop.width=(int64_t)2048<<32;
+    layer.info.fb.crop.height=(int64_t)1536<<32;
+    return layer;
+}
+static int cursor_bounds_valid(void){
+    struct disp_layer_config check={.channel=1,.layer_id=UI_BOUNDS_LAYER};
+    unsigned long args[4]={0,(unsigned long)&check,1,0};
+    return ioctl(dev,DISP_LAYER_GET_CONFIG,args)==0&&check.enable&&
+        check.info.id==0x113e1&&check.info.mode==LAYER_MODE_COLOR&&
+        !check.info.alpha_value&&check.info.screen_win.width==2048&&
+        check.info.screen_win.height==1536;
+}
 static int pointer_bounds_layer(int enable){
     if(pointer.anchored==enable)return 1;
     struct disp_layer_config layer={.channel=1,.layer_id=UI_BOUNDS_LAYER,.enable=enable};
@@ -52,19 +72,10 @@ static int pointer_bounds_layer(int enable){
         pointer.anchored=0;return 1;
     }
     if(check.enable)return 0;
-    layer.info.id=0x113e1;layer.info.zorder=21;
-    layer.info.mode=LAYER_MODE_COLOR;layer.info.color=0;
-    layer.info.alpha_mode=1;layer.info.alpha_value=0;
-    layer.info.screen_win=(struct disp_rect){0,0,2048,1536};
-    layer.info.fb.size[0]=(struct disp_rectsz){2048,1536};
-    layer.info.fb.crop.width=(int64_t)2048<<32;
-    layer.info.fb.crop.height=(int64_t)1536<<32;
+    layer=cursor_bounds_config();
     if(set_layers(dev,&layer,1)<0)return 0;
     pointer.anchored=1;
-    return ioctl(dev,DISP_LAYER_GET_CONFIG,args)==0&&check.enable&&
-        check.info.id==layer.info.id&&check.info.mode==LAYER_MODE_COLOR&&
-        !check.info.alpha_value&&check.info.screen_win.width==2048&&
-        check.info.screen_win.height==1536;
+    return cursor_bounds_valid();
 }
 
 static int pointer_build(struct disp_layer_config2 *layer){
@@ -131,10 +142,64 @@ static int pointer_commit(int fd,struct disp_layer_config *video){
     }
     return 1;
 }
+/* Serialize RGB and the anchor with the cursor worker. Neither the 9 MiB
+ * RGB scanout nor the fb0 menu may coexist with the transparent plane. */
+int cursor_present_native(int fd,const struct disp_layer_config *rgb){
+    struct disp_layer_config layers[3]={*rgb};
+    unsigned n=1;
+    int direct=video_direct_visible();
+    pthread_mutex_lock(&pointer_lock);
+    if(direct)layers[n++]=(struct disp_layer_config){.channel=0,.layer_id=0};
+    if(pointer.anchored)layers[n++]=(struct disp_layer_config){.channel=1,.layer_id=UI_BOUNDS_LAYER};
+    int rc=set_layers(fd,layers,n);
+    if(rc>=0){
+        if(direct){
+            struct disp_layer_config vi={0};
+            unsigned long args[4]={0,(unsigned long)&vi,1,0};
+            if(ioctl(fd,DISP_LAYER_GET_CONFIG,args)<0||vi.enable)rc=-1;
+            else video_direct_retired();
+        }
+        pointer.video_bound=0;
+        if(pointer.anchored&&!pointer_bounds_layer(0))rc=-1;
+    }
+    pthread_mutex_unlock(&pointer_lock);
+    return rc;
+}
+void cursor_video_released(void){
+    pthread_mutex_lock(&pointer_lock);
+    pointer.video_bound=0;
+    if(!pointer_bounds_layer(0))pointer.error=1;
+    pthread_mutex_unlock(&pointer_lock);
+}
 int cursor_present_video(int fd,struct disp_layer_config *video){
     int submitted=0;
     pthread_mutex_lock(&pointer_lock);
     pointer.video_us=pointer_us();
+    /* On the first frame do not briefly expand/shrink the DE pipe in
+     * successive commits. A pending pointer can use the next video tick
+     * or its regular flush deadline, without blocking the first picture. */
+    if(native_scanout_visible()){
+        struct disp_layer_config bounds=cursor_bounds_config();
+        /* Preserve the UI pipe extent even without a CUR1 connection. */
+        if(dev<0)dev=open("/dev/disp",O_RDWR|O_CLOEXEC);
+        int anchor=dev>=0&&!pointer.anchored;
+        if(anchor){
+            struct disp_layer_config got={.channel=1,.layer_id=UI_BOUNDS_LAYER};
+            unsigned long args[4]={0,(unsigned long)&got,1,0};
+            anchor=ioctl(dev,DISP_LAYER_GET_CONFIG,args)==0&&!got.enable;
+        }
+        int rc=native_scanout_to_video(fd,video,anchor?&bounds:NULL);
+        if(rc==0){
+            /* Own the submitted bounds even if a subsequent readback fails.
+             * The mapped fallback and the menu both have to retire them. */
+            pointer.video_bound=1;
+            if(anchor)pointer.anchored=1;
+            rc=native_scanout_validate();
+            if(anchor&&!cursor_bounds_valid())pointer.error=1;
+        }
+        pthread_mutex_unlock(&pointer_lock);
+        return rc;
+    }
     /* Avoid cycling the three bitmaps in a burst of late video frames. */
     if(pointer.pending&&pointer.direct&&!pointer.error&&
        (!pointer.dirty||pointer.video_us-pointer.present_us>=12000)){
@@ -202,7 +267,7 @@ int cursor_begin(enum cursor_surface surface,unsigned degrees){
     pointer.visible=0;pointer.width=0;pointer.ready=surface!=CURSOR_OFF;
     if(!pointer_commit(dev,NULL))ok=0;
 done:
-    if(!ok)pointer_bounds_layer(0);
+    if(!ok&&!pointer.video_bound)pointer_bounds_layer(0);
     pointer.granted=ok;pointer.error=!ok;
     pthread_mutex_unlock(&pointer_lock);return ok;
 }
@@ -210,13 +275,14 @@ void cursor_end(void){
     pthread_mutex_lock(&pointer_lock);
     pointer.pending=pointer.granted=pointer.visible=0;
     if(!pointer_commit(dev,NULL))pointer.error=1;
-    if(!pointer_bounds_layer(0))pointer.error=1;
+    if(!pointer.video_bound&&!pointer_bounds_layer(0))pointer.error=1;
     pthread_mutex_unlock(&pointer_lock);
 }
 void cursor_gate(enum cursor_surface surface,unsigned degrees){
     int ready=surface!=CURSOR_OFF;
     pthread_mutex_lock(&pointer_lock);
-    int anchor=surface==CURSOR_VIDEO&&pointer.granted&&pointer.direct&&!pointer.error;
+    int anchor=surface==CURSOR_VIDEO&&(pointer.video_bound||
+        (pointer.granted&&pointer.direct&&!pointer.error));
     if(anchor&&!pointer_bounds_layer(1))pointer.error=1;
     if(pointer.ready!=ready||pointer.deg!=degrees){
         if(pointer.deg!=degrees){pointer.dirty=1;pointer.deg=degrees;}
@@ -225,7 +291,7 @@ void cursor_gate(enum cursor_surface surface,unsigned degrees){
     }
     /* Keep the last shape and position across a menu, but release both
      * hardware planes before the RGB565 page is presented. */
-    if((!anchor||pointer.error)&&!pointer_bounds_layer(0))pointer.error=1;
+    if(!pointer.video_bound&&(!anchor||pointer.error)&&!pointer_bounds_layer(0))pointer.error=1;
     pthread_mutex_unlock(&pointer_lock);
 }
 int cursor_update(unsigned x,unsigned y,unsigned w,unsigned h,unsigned hx,unsigned hy,const uint8_t *pixels){

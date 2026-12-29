@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--sysroot", type=Path, required=True)
     args = parser.parse_args()
     work = args.work.resolve()
-    if work != Path("/home/guapi/Desktop/T113S3/t113-desk-build/https"):
+    if work != Path.home() / "T113S3/t113-desk-build/https":
         raise ValueError("Use the isolated HTTPS task directory")
     export = work / "export"
     with tempfile.TemporaryDirectory(prefix="program-selftest-", dir=work) as temporary:

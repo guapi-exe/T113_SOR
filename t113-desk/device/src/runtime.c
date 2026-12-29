@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wifi_direct.inc"
+#if defined(__linux__) && defined(DSC_PHONE_VIDEO) && defined(DESK_WITH_CURL) && defined(DESK_WITH_ALSA)
+#include "wfd_link.inc"
+#endif
 
 static void free_card(DeskCard *c){free(c->source);free(c->chunk.bytes);cJSON_Delete(c->preview_cache);cJSON_Delete(c->manifest);cJSON_Delete(c->settings);cJSON_Delete(c->state);memset(c,0,sizeof(*c));}
 DeskCard *desk_find(Desk *d,const char *id){size_t i;if(!id)return NULL;for(i=0;i<d->card_count;i++)if(!strcmp(d->cards[i].id,id))return d->cards+i;return NULL;}
@@ -208,12 +211,22 @@ static DeskCard *active(Desk *d){DeskCard *c=desk_find(d,dj_str(d->settings,"act
 static cJSON *error_scene(int w,int h,const char *title,const char *message){cJSON *scene=cJSON_CreateObject(),*nodes=cJSON_CreateArray(),*n;int i;const char *texts[]={title,message};cJSON_AddNumberToObject(scene,"width",w);cJSON_AddNumberToObject(scene,"height",h);cJSON_AddStringToObject(scene,"background","#111827");for(i=0;i<2;i++){n=cJSON_CreateObject();cJSON_AddStringToObject(n,"id",i?"message":"title");cJSON_AddStringToObject(n,"type","text");cJSON_AddNumberToObject(n,"x",48);cJSON_AddNumberToObject(n,"y",64+i*80);cJSON_AddNumberToObject(n,"width",w-96);cJSON_AddNumberToObject(n,"height",h/2);cJSON_AddNumberToObject(n,"fontSize",i?20:40);cJSON_AddStringToObject(n,"color",i?"#9CA3AF":"#F9FAFB");cJSON_AddStringToObject(n,"text",texts[i]);cJSON_AddItemToArray(nodes,n);}cJSON_AddItemToObject(scene,"nodes",nodes);return scene;}
 #include "card_metrics.inc"
 static int place_action_focus(cJSON *scene,const cJSON *target);
+#include "cast_menu.inc"
 void desk_cast_end(Desk *d){
     int shown=d->cast_sequence!=0;
+    if(shown)desk_cast_menu_close(d);
 #ifdef DSC_PHONE_VIDEO
     if(d->cast_avc){
-        if(shown)desk_renderer_phone(d,0);
+        /* Reveal the retained RGB frame first. Reallocate the desktop
+         * buffers only after VI and the decoder have released theirs. */
+        if(shown)desk_renderer_phone(d,DESK_PHONE_PREPARE);
         video_close();
+        if(shown){
+            desk_printers_video(d,0);
+            if(!d->tv_backend||desk_renderer_tv_park(d,0)){
+                desk_renderer_tv(d,0);desk_renderer_phone(d,DESK_PHONE_RESTORE);
+            }
+        }
     }
 #endif
     d->cast_usb_only=0;d->cast_avc=0;d->cast_presented=d->cast_recoveries=0;d->cast_first_at=0;
@@ -222,7 +235,7 @@ void desk_cast_end(Desk *d){
     memset(d->cast_session,0,sizeof(d->cast_session));
     free(d->cast_jpeg);d->cast_jpeg=NULL;d->cast_jpeg_bytes=0;
     d->cast_deadline=d->cast_retry_at=0;d->cast_sequence=0;
-    if(shown){
+    if(shown&&!d->tv_backend){
         char ignored[DESK_ERR];
         desk_renderer_interrupt(d);
         desk_render(d,ignored);
@@ -388,7 +401,10 @@ int desk_save_settings(Desk *d,const cJSON *settings,char *error){
     if(strcmp(mode,"cards"))desk_music_pause(d);
     if(!desk_set_mode_config(d,mode,next,error)){cJSON_Delete(next);if(leaving_game)desk_render(d,ignored);return 0;}
     snprintf(path,sizeof(path),"%s/settings.json",d->state_dir);
-    int volume_ok=!apply_volume||desk_speaker_level(volume,&level,error);
+    /* A cast owns a temporary stereo DAC level. Its next tick follows a
+     * committed master change; never blast the unattenuated system value. */
+    int write_volume=apply_volume&&!desk_tv_owns_volume(d);
+    int volume_ok=!write_volume||desk_speaker_level(volume,&level,error);
     /* An automatic desktop session is a lease, never a boot preference. */
     int leased=d->hub_deadline&&strcmp(mode,"cards");
     cJSON *saved_settings=leased?dj_clone(next):next;
@@ -396,7 +412,7 @@ int desk_save_settings(Desk *d,const cJSON *settings,char *error){
     int persisted=volume_ok&&saved_settings&&desk_write_json(path,saved_settings,error);
     if(leased)cJSON_Delete(saved_settings);
     if(!persisted){
-        if(apply_volume&&last_volume>=0)desk_speaker_level(last_volume,&level,ignored);
+        if(write_volume&&last_volume>=0)desk_speaker_level(last_volume,&level,ignored);
         /* Roll back the receiver even for a profile-only update in video mode. */
         if(strcmp(old_mode,mode)||strcmp(mode,"cards")){
             cJSON *saved=d->settings;d->settings=next;
@@ -707,14 +723,14 @@ int desk_event(Desk *d,const cJSON *event,char *error){
         return 1;
     }
     /* Touch return accepts only the physical reader's frames, never /v1/input. */
-    if(d->cast_sequence&&*d->cast_touch.key&&!strcmp(dj_str(event,"type",""),"touch"))return 1;
+    if(d->cast_sequence&&*d->cast_touch.key&&!strcmp(dj_str(event,"type",""),"touch")&&
+       !(d->cast_menu.rows&&d->physical_input))return 1;
     if(!strcmp(dj_str(event,"type",""),"touch")){const char *phase=dj_str(event,"phase","");
         if(!strcmp(phase,"up")||!strcmp(phase,"cancel"))d->orientation_contact=0;
         else if(!strcmp(phase,"down")&&dj_num(event,"x",-1)>=0&&dj_num(event,"x",2)<=1&&dj_num(event,"y",-1)>=0&&dj_num(event,"y",2)<=1)d->orientation_contact=1;
     }
     if(d->cast_sequence){
-        const char *kind=dj_str(event,"type","");
-        if(!strcmp(kind,"click")||!strcmp(kind,"back")||(!strcmp(kind,"touch")&&!strcmp(dj_str(event,"phase",""),"up")))desk_cast_end(d);
+        if(desk_cast_menu_input(d,event,d->cast_avc?3:2,0)==CAST_EXIT)desk_cast_end(d);
         return 1;
     }
     if(desk_management_pairing_input(d,event))return 1;
@@ -729,6 +745,15 @@ int desk_event(Desk *d,const cJSON *event,char *error){
     return dispatch_event(d,event,1,error);
 }
 void desk_tick(Desk *d){
+#ifdef DSC_PHONE_VIDEO
+    if(!d->tv&&!d->cast_avc&&d->tv_backend&&desk_millis()>=d->cast_retry_at){
+        d->cast_retry_at=desk_millis()+400;
+        if(desk_renderer_tv_park(d,0)){
+            char ignored[DESK_ERR];desk_renderer_tv(d,0);desk_renderer_phone(d,DESK_PHONE_RESTORE);
+            desk_render(d,ignored);
+        }
+    }
+#endif
     desk_music_poll(d);
     desk_pocket_transfer_poll(desk_millis());
     uint64_t now=desk_millis();size_t i;int render=0;char error[DESK_ERR];cJSON *event,*usage;
@@ -778,6 +803,7 @@ void desk_tick(Desk *d){
     if(*d->cast_session&&(now>=d->cast_deadline||d->clock_notice_visible||desk_management_pairing_active()||
        (d->cast_sequence&&d->display.state!=DESK_DISPLAY_ACTIVE)))desk_cast_end(d);
     if(d->cast_sequence){
+        desk_cast_menu_refresh(d,d->cast_avc?3:2,0,now);
         /* An idle sender can keep the stream alive without new picture data.
          * Re-present on a change, without counting a received or decoded frame. */
         int angle=desk_rotation(d);
@@ -786,12 +812,16 @@ void desk_tick(Desk *d){
 #ifdef DSC_PHONE_VIDEO
             if(d->cast_avc&&video_visible()){
                 video_orientation(angle);
-                if(video_show()==0)d->cast_angle=angle;
+                if(video_show()==0){
+                    d->cast_angle=angle;
+                    video_wfd_projection(&d->cast_touch.viewport.shown);
+                }
             }else
 #endif
             if(d->cast_jpeg_bytes&&desk_cast_picture(d,d->cast_jpeg,d->cast_jpeg_bytes))d->cast_angle=angle;
         }
-        desk_providers_tick(d);return;
+        /* Desktop data providers resume on the next desktop tick. */
+        return;
     }
     if(d->pocket){
         desk_renderer_poll(d);
@@ -845,9 +875,14 @@ void desk_tick(Desk *d){
     if(!desk_renderer_animating(d)&&desk_weather_tick(d)){desk_card_invalidate(d,"weather");render=1;}
     if(!desk_renderer_animating(d)&&desk_links_tick(d))render=1;
     desk_companion_tick(d);
+    /* A captured slider paints only its track and value. Fold background card
+     * refreshes into the next frame after release. Keep sensor caps, display
+     * changes and alarms live, and bound deferral for a lost remote UP. */
+    int sliding=desk_home_dragging_slider(d)&&touch_now>=d->home.down_ms&&
+        touch_now-d->home.down_ms<5000&&d->display.state==DESK_DISPLAY_ACTIVE;
     if(d->settings_ui){
         int changed=desk_ui_refresh(d,now);
-        if((render||changed)&&desk_render(d,error))d->clock_notice_dirty=0;
+        if((changed||(render&&(!sliding||urgent)))&&desk_render(d,error))d->clock_notice_dirty=0;
         d->last_tick=now;return;
     }
     if(d->screen_terminal){
@@ -860,6 +895,13 @@ void desk_tick(Desk *d){
     if(!strcmp(dj_str(d->settings,"mode","cards"),"cards")){
         if(d->display.state!=DESK_DISPLAY_ACTIVE){if(render)desk_render(d,error);d->last_tick=now;return;}
         if(dj_bool(d->settings,"carouselEnabled",0)&&!d->focused&&!d->home.panel&&!d->home.dock&&!d->home.pressed&&now>=d->next_carousel){event=dj_parse("{\"type\":\"rotate\",\"delta\":1}");dispatch_event(d,event,0,error);cJSON_Delete(event);d->next_carousel=now+(uint64_t)dj_num(d->settings,"carouselSeconds",20)*1000;}
+        if(sliding&&!urgent&&!d->clock_notice_visible){
+            if(desk_home_sample(d,now))render=1;
+            if(desk_home_dragging_slider(d)){
+                if(render)d->card_redraw_pending=1;
+                d->last_tick=now;return;
+            }
+        }
         /* Merge overlapping card timers after the current curve settles.
          * No deadline is consumed here: the next pass processes every due
          * card together. Input, sensors, alarms and auto-page run above. */

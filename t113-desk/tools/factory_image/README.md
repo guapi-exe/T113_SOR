@@ -32,7 +32,7 @@ $env:DSC_FACTORY_NAND_MIB='256'
 
 Windows 构建另外需要 `t113-desk/.build/receiver-sdk/` 内导出的 Cedar 头文件、共享库和 TLS 静态库。具体层级见 [接收端编译脚本](../streaming/receiver/build_windows.py)。`windows-cross-inputs` 需包含 `ready`、`include/`、`freetype2/`、`lib/`、`link-libs/`、`objects/libdesk_json.a`、`objects/libdesk_lua.a` 与 `libdesk_lvgl.a`。启动素材 `marks.bin` 是匹配版本的 `dsc-splash --frames` 输出，按原始二进制保存。上述本地输入均不进 Git。
 
-本机输入：Python（含 pyelftools，开启 assert）、Android NDK 28.2.13676358 的 Windows LLVM、D:/msys2/usr/bin/dash.exe；t113-desk/.build/home-charcoal/windows-cross-inputs、.build/https-arm、vendor、output/dsc-board-20261204/lib；E:/VMware/T113S3-build 的已验证底包与日志；tmp/dsc-boot-1214/marks.bin（U-Boot 启动画面）；tmp/dsc-image-1216 的 original.tar、bin 下的 squashfs 工具、openixcli.exe 及同目录的 libusb-1.0.dll；tmp/dsc-package-1216 的 base、bootmeta.json、base-sha256.json；output/dsc-firmware-20261216 下的 0.9.1-preview.3 全资源包及清单。此版固定依赖该基线，重建时替换运行程序、启动服务和系统配置。ARM 依赖和基础包未加入上位机开源目录。
+本机输入：Python（含 pyelftools，开启 assert）、Android NDK 28.2.13676358 的 Windows LLVM、D:/msys2/usr/bin/dash.exe；t113-desk/.build/home-charcoal/windows-cross-inputs、.build/https-arm、vendor、output/dsc-board-20261204/lib；由 `DSC_TINA_BASE` 指定的已验证底包与日志（默认 `~/T113S3-build`）；tmp/dsc-boot-1214/marks.bin（U-Boot 启动画面）；tmp/dsc-image-1216 的 original.tar、bin 下的 squashfs 工具、openixcli.exe 及同目录的 libusb-1.0.dll；tmp/dsc-package-1216 的 base、bootmeta.json、base-sha256.json；output/dsc-firmware-20261216 下的 0.9.1-preview.3 全资源包及清单。此版固定依赖该基线，重建时替换运行程序、启动服务和系统配置。ARM 依赖和基础包未加入上位机开源目录。
 
 默认输出 tmp/dsc-factory-build。建议在同一个 PowerShell 窗口先设置 $env:DSC_FACTORY_SUFFIX='r4'（用未占用的 1 至 24 位英数编号），所有镜像脚本都会改用 tmp/dsc-factory-build-r4。下方 boot_supervisor.py 的两个路径需手工带上相同后缀。请按顺序执行，不要并发构建：ARM 中间对象目录共用。
 

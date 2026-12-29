@@ -18,6 +18,34 @@ int main(void){
     CHECK(!lcd_stuck((LcdSample){916822,67244},(LcdSample){916900,67244}));
     CHECK(lcd_stuck((LcdSample){915416,66991},(LcdSample){915482,67057}));
     CHECK(!lcd_stuck((LcdSample){915416,66991},(LcdSample){915482,67056}));
+    /* On the v2 board: 64 errors in 2315 IRQs. A quiet fbdev during the
+     * handoff does not rule out that incident. A stopped or reset LCD does. */
+    LcdSample parked={382494,945},quiet={382531,945},partial={382531,947};
+    CHECK(lcd_recheck(LCD_INTERMITTENT,parked,quiet));
+    CHECK(lcd_recheck(LCD_INTERMITTENT,parked,partial));
+    CHECK(!lcd_recheck(LCD_STALLED,parked,partial));
+    CHECK(lcd_recheck(LCD_STALLED,parked,(LcdSample){382531,982}));
+    CHECK(!lcd_recheck(LCD_INTERMITTENT,parked,parked));
+    CHECK(!lcd_recheck(LCD_INTERMITTENT,parked,(LcdSample){382531,944}));
+    CHECK(!lcd_recheck(LCD_INTERMITTENT,parked,(LcdSample){382531,984}));
+    CHECK(!lcd_recheck(LCD_OK,parked,quiet));
+    /* Battery v2 printer grid: real 65 s trace (46 faults in 3,900 IRQs).
+     * Only an idle desktop may request a retrain. Neither a video owner nor
+     * the same trace while the user is dragging may blank the display. */
+    const unsigned char printer_grid[]={
+        0,0,3,0,4,1,4,0,0,0,0,0,0,0,1,0,0,0,4,0,0,4,
+        0,1,0,0,0,0,0,0,0,0,1,0,0,1,0,0,0,3,0,4,0,3,
+        0,1,0,0,0,0,1,0,0,1,0,0,0,0,0,0,3,3,0,3,0
+    };
+    for(int context=0;context<3;context++){
+        LcdWatch replay={0};LcdSample scan={0};uint64_t ms=0;
+        CHECK(!sample(&replay,&scan,&ms,0,context!=0,context==2));
+        for(unsigned i=0;i<sizeof(printer_grid);i++){
+            LcdAction action=sample(&replay,&scan,&ms,printer_grid[i],context!=0,context==2);
+            if(action)CHECK(context==2 && action==LCD_INTERMITTENT && printer_grid[i]);
+        }
+        CHECK(replay.attempts==(unsigned)(context==2));
+    }
     for(int i=0;i<40;i++)CHECK(!tick(&w,&s,&t,59,1));
     CHECK(w.bad==2);
     for(int i=0;i<10;i++)CHECK(!tick(&w,&s,&t,60,0));

@@ -1,5 +1,6 @@
 """Build the fixed SD boot area from the panel kernel and the tested board loader."""
 import binascii
+import os
 import hashlib
 import json
 import shutil
@@ -46,7 +47,7 @@ blobs = [('KERNEL', kernel, 512), ('TREE', tree.read_bytes(), 16384)]
 (dest / 'recovery_extents.h').write_text(''.join(
     f'#define {name}_BYTES {len(data)}u\n#define {name}_LBA {lba}u\n#define {name}_CRC 0x{binascii.crc32(data):08x}u\n'
     for name, data, lba in blobs))
-ccdir = Path('/home/guapi/Desktop/rv1126/rv1126b_linux6.1/prebuilts/gcc/linux-x86/arm')
+ccdir = Path(os.environ['DSC_ARM_GCC_ROOT'])
 prefix, = ccdir.glob('*/bin/arm-none-linux-gnueabihf-gcc')
 run('make', '-j4', 'VARIANT=sdmmc', 'CROSS_COMPILE=' + str(prefix)[:-4], 'build-sdmmc/awboot-boot.bin', cwd=dest)
 boot = work / 'tf-boot0.bin'

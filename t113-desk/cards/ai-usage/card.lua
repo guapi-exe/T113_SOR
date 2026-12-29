@@ -367,9 +367,15 @@ local function render(ctx)
     local function selection(id,x,y,w,h,color,r,opacity)
         add({id=id,type="rect",x=x,y=y,width=w,height=h,color=color,radius=r,opacity=opacity,motion="selection"})
     end
+    -- LVGL positions the top of a line, not its ink centre. Keep the text
+    -- line centred in the control, independently of the 44-unit tap target.
+    local function chip_label(draw,id,x,cy,w,label,size,ink,ratio)
+        local line=size*(small and 1.60 or 1.54)*(ratio or 1)
+        draw(id.."-label",x+2,cy-line/2,w-4,line,label,size,ink,"center")
+    end
     local function button(id,x,y,w,h,label,nav,disabled)
         rect(id.."-fill",x+2,y+2,w-4,h-4,p.dock,11)
-        text(id.."-label",x+2,y+(h-23)/2,w-4,25,label,16,disabled and p.disabled or p.muted,"center")
+        chip_label(text,id,x,y+h/2,w,label,16,disabled and p.disabled or p.muted,sc/sy)
         if not disabled then action(id,x,y,w,h,label,nav) end
     end
     -- Each item keeps its touch rectangle. Only the shared inset changes position.
@@ -388,8 +394,8 @@ local function render(ctx)
         at=x
         for _,item in ipairs(items) do
             local key,label,w,disabled=item[1],item[2],item[3],item[4]
-            text(key.."-label",at+2,y+10.5,w-4,25,label,small and 15 or 16,
-                disabled and p.disabled or key==selected and p.fg or p.muted,"center")
+            chip_label(text,key,at,y+22,w,label,small and 16.5 or 16,
+                disabled and p.disabled or key==selected and p.fg or p.muted,sc/sy)
             if not disabled then action(key,at,y,w,44,label) end
             at=at+w+gap
         end
@@ -423,17 +429,17 @@ local function render(ctx)
         local detailed=q.high or (not q.low and h>=325);local wide=q.wide
         if q.low then b=false end
         local cap=q.caption(sync_text());q.txt("usage-title",20,12,97,31,"AI 用量",21)
-        local quick={{7,"7 天"},{30,"30 天"}}
-        if s.days~=7 and s.days~=30 then quick[3]={s.days,s.days==1 and "今日" or s.days==365 and "1 年" or "90 天"} end
-        local x=116;local cell=57
-        q.box("usage-period-rail",x,9,cell*#quick,38,p.dock,11)
+        local quick={{1,"今日"},{7,"7 天"},{30,"30 天"}}
+        if s.days>30 then quick[4]={s.days,s.days==365 and "1 年" or "90 天"} end
+        local x,cell,cy=110,#quick==4 and 51 or 59,28
+        q.box("usage-period-rail",x,cy-19,cell*#quick,38,p.dock,11)
         for _,v in ipairs(quick) do
             local key="period-"..v[1]
-            if v[1]==s.days then q.box("usage-period-selection",x+3,12,cell-6,32,p.selected,9,"selection") end
-            q.txt(key.."-label",x+2,11,cell-4,35,v[2],15,v[1]==s.days and p.fg or p.muted,"center")
-            q.scene.actions[#q.scene.actions+1]={id=key,x=x*u,y=6*u,width=cell*u,height=44*u,label=v[2]};x=x+cell
+            if v[1]==s.days then q.box("usage-period-selection",x+3,cy-16,cell-6,32,p.selected,9,"selection") end
+            chip_label(q.txt,key,x,cy,cell,v[2],15,v[1]==s.days and p.fg or p.muted)
+            q.scene.actions[#q.scene.actions+1]={id=key,x=x*u,y=(cy-22)*u,width=cell*u,height=44*u,label=v[2]};x=x+cell
         end
-        q.txt("usage-status",x+4,14,w-x-22,28,cap,14,p.muted,"right")
+        q.txt("usage-status",x+4,cy-11,w-x-22,22,cap,14,p.muted,"right")
         local col=wide and w*.49 or w;local right=wide and col+14 or 19
         local gap=(w-right-18)/4
         q.txt("usage-total",19,54,col-183,56,number(s.total),42,q.ink)
@@ -517,13 +523,12 @@ local function render(ctx)
         return q.scene
     end
     if small then
-        text("usage-title",22,14,114,36,"AI 用量",23)
-        local quick={{"period-7","7 天",71},{"period-30","30 天",71}}
-        if s.days~=7 and s.days~=30 then
-            quick[3]={"period-"..s.days,s.days==1 and "今日" or s.days==365 and "1 年" or "90 天",71}
-        end
-        segments("period",#quick==2 and 208 or 136,12,1,"period-"..s.days,quick)
-        text("usage-status",357,23,168,25,sync_text(),12,p.muted,"right")
+        text("usage-title",22,16,114,36,"AI 用量",23)
+        local cell=s.days>30 and 56 or 72
+        local quick={{"period-1","今日",cell},{"period-7","7 天",cell},{"period-30","30 天",cell}}
+        if s.days>30 then quick[4]={"period-"..s.days,s.days==365 and "1 年" or "90 天",cell} end
+        segments("period",126,12,1,"period-"..s.days,quick)
+        text("usage-status",357,21,168,26,sync_text(),12,p.muted,"right")
         text("usage-total",22,59,285,63,number(s.total),48)
         text("usage-period",24,123,284,25,(s.days==1 and "今日" or "近 "..s.days.." 天").." · Token",15,p.muted)
         text("usage-today-label",340,69,51,25,"今日",15,p.muted)
@@ -858,7 +863,12 @@ local function on_event(ctx,event)
         end
     end
     if event.type=="set_period" then return range(event.days) end
-    if event.type=="click" or (event.type=="rotate" and math.abs(event.delta or 0)%2==1) then return range(period(state)==30 and 7 or 30) end
+    if event.type=="click" or event.type=="rotate" then
+        local step=event.type=="click" and 1 or math.tointeger(event.delta or 0)
+        if not step or step%3==0 then return nil end
+        local at=({[1]=1,[7]=2,[30]=3})[period(state)] or 3
+        return range(ranges[(at-1+step)%3+1])
+    end
     if event.type~="action" then return nil end
     if id:sub(1,7)=="period-" then return range(tonumber(id:sub(8))) end
     for _,section in ipairs({"overview","trends","sources"}) do

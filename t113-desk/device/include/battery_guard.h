@@ -16,9 +16,9 @@ typedef struct {
     int vbat_mv, vbus_mv;         /* VBUS only measures the POWER path; -1 unavailable */
     int charging, full, charge_ma; /* full means hardware termination, not high voltage */
     int temperature_dc, temp_verified; /* tenths C; -1000 unknown, verified cell NTC only */
-    int thermal, vdpm, idpm, fault, ntc;
-    int brightness, requested;    /* actual and requested backlight %, -1 unavailable */
-    int rail_drop;                /* direct supply switched onto backup */
+    int thermal, vdpm, fault, ntc;
+    int no_cell;                  /* confirmed empty pack socket with direct supply */
+    int rail_drop;                /* failed direct supply, not a normal unplug */
 } BatGuardInput;
 
 typedef struct {
@@ -30,8 +30,8 @@ typedef struct {
 } BatGuardResult;
 
 typedef struct {
-    uint64_t last_ms, rise_ms, soc_ms, full_ms;
-    int started, source, cap, peak_mv, last_brightness, sag_cap;
+    uint64_t last_ms, soc_ms, full_ms;
+    int started, source;
     int low, warm;
     int filtered_mv, percent, terminating;
     struct { uint64_t since; const char *reason; } hold[3];

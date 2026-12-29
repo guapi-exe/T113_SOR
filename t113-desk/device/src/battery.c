@@ -148,26 +148,28 @@ static void *worker(void *unused)
     GoodixBus wire={.fd=-1};
     BatBus bus={&wire,chip_read,chip_write,wait_ms};
     struct pollfd wake={svc.stop[0],POLLIN,0};
-    int pin=-1,previous=-1,drop=0;
+    int pin=-1,previous=-1,was_fresh=0;
     for (;;) {
         BatSample sample={0};
         uint64_t now=micros()/1000;
         if (pin<0) pin=supply_line();
         int line=read_source(pin);
-        if (previous==0 && line==1) drop=1;
         int usb=usb_host();
-        if (line<0 || drop) ctrl.inhibit_ramp=1;
+        if (line<0 || line!=previous || line==1) ctrl.inhibit_ramp=1;
         if (wire.fd>=0 || wires(&wire)) bat_poll(&ctrl,&svc.limits,&bus,now,&sample);
         else sample.reason="gpio-unavailable";
         int after=read_source(pin);
-        if (line==0 && after==1) drop=1;
-        if (line!=after) line=-1;
+        /* A normal unplug also switches ST high. Only a still-live POWER
+         * input with ST high proves the direct rail failed. If ST moved in
+         * the middle of this sample, re-sample before deciding. */
+        int transitioning=line!=after || (line==1 && previous==0 && sample.power);
+        if (transitioning) line=-1;
         if (after<0 && pin>=0) { close(pin);pin=-1; }
         int actual=current_pwm();
         pthread_mutex_lock(&lock);
         int requested=svc.requested;
         pthread_mutex_unlock(&lock);
-        bat_observe(&sample,&guard,now,line,usb,drop,svc.verified,requested,actual);
+        bat_observe(&sample,&guard,now,line,usb,0,svc.verified,requested,actual);
         if (!bat_derate(&ctrl,&bus,&sample,now)) {
             sample.guard.brightness_cap=DSC_ENERGY_SAFE;
             sample.guard.limit_reason="sensor-fault";
@@ -178,25 +180,27 @@ static void *worker(void *unused)
         svc.sample=sample; svc.updated=now;
         pthread_mutex_unlock(&lock);
         publish(sample.guard.brightness_cap,now);
-        drop=0; previous=after;
+        /* Confirm an empty socket promptly and recheck the first lost
+         * conversion in 50 ms. A persistent NACK stays at the 1 Hz rate. */
+        int recheck=transitioning || (!sample.fresh && (was_fresh || ctrl.empty_samples==1));
+        previous=after;
+        was_fresh=sample.fresh;
         int rc;
         /* Check the mux more often than the ADC. Break immediately on a rail
          * change, including a bouncing line; no slow I2C on the render path. */
         do {
             do { rc=poll(&wake,1,pin<0?1000:50); } while (rc<0 && errno==EINTR);
-            if (rc!=0) break;
+            if (rc!=0 || recheck) break;
             int changed=pin>=0 && read_source(pin)!=previous;
             int lost=!changed && sample.fresh && sample.power &&
                 sample.guard.brightness_cap>DSC_ENERGY_SAFE && !bat_power_good(&bus);
             if (changed || lost) {
-                if (changed && previous==0) drop=1;
                 /* Revoke even a transient POWER loss before sampling again.
                  * Normal unplug onto a healthy DATA rail is not brownout. */
-                guard.cap=DSC_ENERGY_SAFE; guard.rise_ms=micros()/1000;
                 ctrl.inhibit_ramp=1;
                 pthread_mutex_lock(&lock);
                 svc.sample.guard.brightness_cap=DSC_ENERGY_SAFE;
-                svc.sample.guard.limit_reason=drop?"sag":"startup";
+                svc.sample.guard.limit_reason="startup";
                 pthread_mutex_unlock(&lock);
                 publish(DSC_ENERGY_SAFE,micros()/1000);
                 break;

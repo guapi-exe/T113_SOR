@@ -1,14 +1,28 @@
 # DSC 设备视频接收器
 
-源文件来自本项目此前部署在 `E:/VMware/T113S3-build/side-screen/source/board` 的实现。0.9.1 将其纳入同一工作区，统一 DSC 菜单并减少播放时的常驻内存。`screen.c` 处理控制、GPIO 与生命周期，`transport.inc` 实现认证传输，`video.c` 管理 Cedar 解码缓冲，`native_scanout.c` 管理已验证的 Tina 显示图层。
+源文件来自本项目的板端副屏接收器。0.9.1 将其纳入同一工作区，统一 DSC 菜单并减少播放时的常驻内存。`screen.c` 处理控制、GPIO 与生命周期，`transport.inc` 实现认证传输，`video.c` 管理 Cedar 解码缓冲，`native_scanout.c` 管理已验证的 Tina 显示图层。
 
 ## 构建
 
-Windows 构建使用 `build_windows.py`、既有 NDK clang，以及原 Tina SDK 的 musl、Cedar 和 OpenSSL ABI 输入。输入目录为 `.build/home-charcoal/windows-cross-inputs` 和 `.build/receiver-sdk`。本轮从已停止虚拟机的 `t113s3-build.vmdk` 只读导出后者，未启动虚拟机，也未改写磁盘镜像。
+Windows 构建使用 `build_windows.py`、既有 NDK clang，以及原 Tina SDK 的 musl、Cedar 和 OpenSSL ABI 输入。输入目录为 `.build/home-charcoal/windows-cross-inputs` 和 `.build/receiver-sdk`。还需要 `.build/https-arm/lib/libz.so.1`。可用 `--inputs` 指定含有这些子目录的 SDK 导出目录。
 
 输出为 `.build/receiver-arm/side-screen`，`build.json` 记录源文件、SDK 输入和二进制的 SHA-256。`make_font.py` 从工程内 Noto Sans CJK SC 字体生成压缩字形；普通 OTF 使用字体索引 0，TTC 可显式指定索引。设备只保存这份小字形集，不包含字体解析器。
 
 Linux 的 `build.sh` 保留原 Tina 构建入口；需配置对应 SDK 和 TLS 静态库目录。应用要求已验证的 2048×1536 RGB565 framebuffer、原显示内核、Cedar 库和 PWM7。
+
+### 可选：复用只读分区中的接收器
+
+适用于已有只读 `/opt/dsc/bin/side-screen`、可写应用区空间紧张的 V2 设备。首次制作镜像、基线未知或缺少 memfd 支持时，使用完整的 `side-screen`。两个产物不能互相作为工厂基线。以下命令在 `t113-desk/` 下执行，工厂输入必须是该机型相同批次的原始 ARM ELF 文件。
+
+~~~powershell
+python -B tools/streaming/receiver/build_windows.py --inputs .build --out .build/receiver-arm --reuse-font --compact-against .build/factory/side-screen
+python -B tools/streaming/receiver/tests/test_pack_delta.py
+~~~
+
+- 默认完整构建不变。额外输出 `side-screen.compact`、`compact.json` 及仅用于本次编译的 `receiver_delta.h`。对照清单检查基线哈希、完整目标哈希和精简版哈希；如果没有节省空间，用完整文件。
+- 在设备上先对候选程序运行 `./side-screen.compact --verify-delta`。退出码必须为 0，输出须等于清单的 `targetSha256`。校验不会启动视频。失败时保留当前接收器；禁止用精简版覆盖只读基线。替换应用区文件前先保留可回退副本，OTA 仍需执行正常的签名校验。
+- 精简版校验基线文件类型、属主、写权限与长度，在匿名内存按页还原目标，核对整个目标的 SHA-256 并密封后执行。开启副屏时需为还原程序预留约 4 MiB 内存；控制命令走已有 socket，不重复解压。升级工厂底包时需要重新生成和验证差分。
+- 同一块 V2 板上，完整目标 4,219,684 B，精简版 197,140 B。这是特定基线的结果；更换工具链、字形、链接布局都会改变差分大小。
 
 ## 画布与菜单
 

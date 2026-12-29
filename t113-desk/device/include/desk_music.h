@@ -12,12 +12,11 @@ int music_decoder_seek(MusicDecoder *decoder, unsigned ms);
 int music_decoder_read(MusicDecoder *decoder, int16_t *stereo, unsigned frames);
 void music_decoder_close(MusicDecoder *decoder);
 
-/* One bounded result, produced off the UI thread. Stale replies are discarded. */
-enum { RADIO_MAX=12 };
-typedef struct { char id[49], title[128], artist[96]; unsigned ms; } DeskMusicTrack;
-typedef struct { int count; DeskMusicTrack rows[RADIO_MAX]; } DeskMusicRadio;
-int desk_music_parse_radio(DeskMusicRadio *out,const char *json);
-int desk_music_apply_radio(Desk *d,int station,const DeskMusicRadio *result,const char *error);
+/* Bounded, authenticated render-output feed. No input-device recording. */
+enum { MUSIC_HEADER=56, MUSIC_AUDIO=3840 };
+int desk_music_levels(Desk *d,unsigned char levels[2][24]);
+int desk_music_ready(Desk *d);
+int desk_music_receive(Desk *d,const unsigned char *packet,size_t length);
 uint16_t *desk_music_pixels(Desk *d,unsigned revision,unsigned *w,unsigned *h);
 cJSON *desk_music_snapshot(Desk *d);
 void desk_music_action(Desk *d,const char *id,double fraction);

@@ -82,3 +82,9 @@ wpa_supplicant.conf
 /bsp/boot/lvgl-bridge
 /bsp/board/side-screen
 /bsp/board/lvgl-bridge
+# Factory-specific receiver outputs (keep external SDK and baseline binaries private)
+receiver_delta.h
+side-screen.compact
+compact.json
+stock-rx.elf
+/t113-desk/tools/streaming/receiver/side-screen

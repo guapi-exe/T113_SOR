@@ -27,6 +27,15 @@ static inline int lcd_stuck(LcdSample a,LcdSample b){
     return b.irq>a.irq && b.err>=a.err && b.irq-a.irq>=30 && b.irq-a.irq<=180 &&
            b.irq-a.irq==b.err-a.err;
 }
+/* The caller already confirmed distributed errors while real pages were
+ * updating. Once the renderer is parked the bus is quiet; that interval
+ * only proves the same LCD is still scanning, not the original fault.
+ * A full stall still needs independent all-bad windows before switching. */
+static inline int lcd_recheck(LcdAction reason,LcdSample a,LcdSample b){
+    if(reason==LCD_STALLED)return lcd_stuck(a,b);
+    return reason==LCD_INTERMITTENT && b.irq>a.irq && b.irq-a.irq>=30 &&
+        b.irq-a.irq<=120 && b.err>=a.err && b.err-a.err<=b.irq-a.irq;
+}
 /* A marginal output can fail once per clock update, work on a static
  * page and fail again on the next transition. Require distributed
  * evidence, not just a large delta on one transition. One sample/sec. */

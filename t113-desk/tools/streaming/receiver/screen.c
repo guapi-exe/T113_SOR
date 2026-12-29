@@ -1,4 +1,5 @@
 #include "side.h"
+#include <sys/prctl.h>
 #include "../../../device/include/power_lease.h"
 #include "../../../device/include/wheel_power.h"
 #include "ui.inc"
@@ -211,15 +212,7 @@ static int make_control(void){
     int f=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC,0);if(f<0)return -1;unlink(ctl_path);
     if(bind(f,(struct sockaddr*)&a,sizeof(a))||chmod(ctl_path,0600)){close(f);return -1;}return f;
 }
-static int ctl_client(const char *cmd){
-    struct sockaddr_un a={.sun_family=AF_UNIX},b={.sun_family=AF_UNIX};
-    snprintf(a.sun_path,sizeof(a.sun_path),"/tmp/t113-side-client-%ld",(long)getpid());strcpy(b.sun_path,ctl_path);
-    int f=socket(AF_UNIX,SOCK_DGRAM,0);if(f<0)return 1;
-    if(bind(f,(struct sockaddr*)&a,sizeof(a))<0){close(f);return 1;}
-    struct timeval tv={4,0};setsockopt(f,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));
-    char out[1400];ssize_t n=-1;if(sendto(f,cmd,strlen(cmd),0,(struct sockaddr*)&b,sizeof(b))>=0)n=recv(f,out,sizeof(out)-1,0);
-    if(n>0){out[n]=0;puts(out);}close(f);unlink(a.sun_path);return n>0&&strncmp(out,"ERR",3)?0:1;
-}
+#include "ctl_client.inc"
 static const char *knobs[]={"profile-quality","profile-balanced","profile-fast","cap-30","cap-45","cap-60","hud-off","hud-compact","hud-detail","alpha-30","alpha-60","alpha-85","profile-original"};
 static int control_option(unsigned k){
     if(k>=sizeof(knobs)/sizeof(knobs[0]))return -1;
@@ -359,6 +352,8 @@ static void *remote_control(void *arg){
 int main(int argc,char **argv){
     if(argc==3&&!strcmp(argv[1],"ctl"))return ctl_client(argv[2]);
     if(argc!=2){fprintf(stderr,"Usage: %s STATE_DIR | ctl status\n",argv[0]);return 2;}
+    /* A receiver launched from a sealed memfd must remain visible to service.sh. */
+    prctl(PR_SET_NAME, "side-screen", 0, 0, 0);
     state_dir=argv[1];umask(0077);setvbuf(stdout,NULL,_IOLBF,0);
     int lock=open("/tmp/t113-side-screen.lock",O_CREAT|O_RDWR,0600);
     int display_lock=open("/tmp/lv-native-display.lock",O_CREAT|O_RDWR,0600);

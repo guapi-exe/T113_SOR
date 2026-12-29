@@ -100,6 +100,9 @@ static int direct_cmd(const char *path,const char *cmd,char *out,size_t cap,int 
         if(poll(&ready,1,120)>0)n=recv(fd,out,cap-1,0);
         else n=-2;
     }
+    /* Absent WFD device info is a successful zero-byte datagram. A timeout
+     * must never be mistaken for permission to replace another sink. */
+    if(!n&&(!strcmp(cmd,"WFD_SUBELEM_GET 0")||!strcmp(cmd,"WFD_SUBELEM_GET 7")||!strcmp(cmd,"WFD_SUBELEM_GET 11"))){close(fd);return 1;}
     if(n<1||(size_t)n>=cap-1){close(fd);out[0]=0;return n==-2?-1:0;}
     while(n>0&&(out[n-1]=='\n'||out[n-1]=='\r'))n--;
     out[n]=0;
@@ -196,10 +199,16 @@ static void direct_finish(DeskDirect *p,const char *problem){
     }
     direct_clear(p,problem?DIRECT_FAILED:DIRECT_OFF,problem?problem:"");
 }
+#if defined(__linux__) && !defined(DSC_DIRECT_TEST) && defined(DSC_PHONE_VIDEO) && defined(DESK_WITH_CURL) && defined(DESK_WITH_ALSA)
+static int wfd_guard_active(void);
+#endif
 void desk_direct_start(DeskDirect *p){
     static const char *roots[]={"/var/sockets","/var/run/wpa_supplicant","/run/wpa_supplicant"};
     char status[2048],cmd[80]="P2P_GROUP_ADD",freq[12],reply[128];
     if(p->phase!=DIRECT_OFF&&p->phase!=DIRECT_FAILED)return;
+#if defined(__linux__) && !defined(DSC_DIRECT_TEST) && defined(DSC_PHONE_VIDEO) && defined(DESK_WITH_CURL) && defined(DESK_WITH_ALSA)
+    if(wfd_guard_active()){direct_clear(p,DIRECT_FAILED,"无线直连正在就绪，请稍后重试");return;}
+#endif
     direct_clear(p,DIRECT_STARTING,"");
     if(direct_conflict()){direct_finish(p,"192.168.49.x 与现有网络冲突，请更换网络");return;}
     for(size_t i=0;!p->monitor&&i<sizeof roots/sizeof roots[0];i++){

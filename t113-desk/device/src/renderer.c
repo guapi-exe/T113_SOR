@@ -171,6 +171,8 @@ typedef struct Renderer {
     unsigned wall_decodes;int motion_style;
     DigitBank digits;
     SparkBank plots;
+    struct MusicPlot *music_plots;
+    uint64_t music_due,music_last;
     IconImage *icons;
     lv_obj_t *terminal_drawer,*lane,*lane_bar;
     int lane_flat;
@@ -633,7 +635,7 @@ static void reveal_frame(Renderer *r,double phase){
     (void)r;(void)phase;
 #endif
 }
-enum { UI_RING=1, UI_DOCK=2, UI_SELECT=4, UI_TOAST=8, UI_DIGITS=16, UI_PLOT=32, UI_SCROLL=64, UI_CUE=128 };
+enum { UI_RING=1, UI_DOCK=2, UI_SELECT=4, UI_TOAST=8, UI_DIGITS=16, UI_PLOT=32, UI_SCROLL=64, UI_CUE=128, UI_MUSIC=256 };
 #include "grid_focus.h"
 /* Input is in logical display coordinates; G2D crops are in panel coordinates. */
 static int portrait_angle(int a){return a==90||a==270;}
@@ -749,6 +751,10 @@ int desk_renderer_phone(Desk *d,int hold){
     if(d->tv_backend)return desk_g2d_phone(d->tv_backend,hold);
     Renderer *r=d->renderer;
     return r&&r->active&&desk_g2d_phone(r->g2d,hold);
+}
+int desk_renderer_cast_menu(Desk *d){
+    Renderer *r=d->renderer;
+    return desk_g2d_cast_menu(d->tv_backend?d->tv_backend:r&&r->active?r->g2d:NULL,d);
 }
 #endif
 void desk_renderer_interrupt(Desk *d){
@@ -1038,12 +1044,13 @@ static uint64_t raster_layout(const cJSON *scene){
     }
     return h;
 }
+static int music_channel(const cJSON *n);
 static int raster_matches_scene(const RasterPage *page,const cJSON *scene){
     if(!page||!page->nodes||page->layout!=raster_layout(scene))return 0;
     const cJSON *nodes=dj_get(scene,"nodes");
     unsigned i=0;
     for(const cJSON *v=nodes->child;v;v=v->next,i++){
-        if(i>=page->node_count||page->nodes[i].hash!=hash_item(UINT64_C(14695981039346656037),v))return 0;
+        if(music_channel(v)||i>=page->node_count||page->nodes[i].hash!=hash_item(UINT64_C(14695981039346656037),v))return 0;
     }
     return i==page->node_count;
 }
@@ -1068,6 +1075,7 @@ static uint64_t spark_id(const cJSON *v){
 /* A small ring for the last visible traces, independent of the full raster
  * cache. A recycled slot simply means this chart binds directly to live data. */
 static void remember_plot(Renderer *r,RasterPage *page,const cJSON *v){
+    if(music_channel(v)){page->live_plot=1;return;}
     if(!plot_kind(v))return;
     page->live_plot=1;
     if(cJSON_GetArraySize(dj_get(v,"values"))>SPARK_LIVE)return;
@@ -1729,6 +1737,7 @@ static void notification_overlay(Desk *d,Renderer *r,uint64_t now){
     r->ui_pending|=UI_TOAST;
 }
 #include "digit_roll.h"
+static void music_advance(Desk *d,Renderer *r,uint64_t now);
 static void resume_data_motion(Renderer *r,uint64_t now);
 static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int synced);
 /* Keep one display transaction per UI tick, including the final sample. The
@@ -1758,11 +1767,12 @@ static void ui_present(Renderer *r,uint64_t now){
 unsigned desk_renderer_wait_ms(const Desk *d,unsigned ceiling){
     const Renderer *r=d->renderer;
     if(r&&r->active&&(d->scroll.dirty||d->scroll.coasting))return ceiling>3?3:ceiling;
-    if(!r||(!r->digits.count&&!r->plots.running)||!r->active||r->pending_native||r->queued||
+    if(!r||(!r->digits.count&&!r->plots.running&&!r->music_last)||!r->active||r->pending_native||r->queued||
        r->staging||d->home.pressed||d->display.state!=DESK_DISPLAY_ACTIVE)return ceiling;
     uint64_t now=desk_millis(),due=now+ceiling;
     if(r->digits.count&&r->digits.next<due)due=r->digits.next;
     if(r->plots.running&&r->plots.next<due)due=r->plots.next;
+    if(r->music_last&&r->music_due<due)due=r->music_due;
     return due>now?(unsigned)(due-now):1;
 }
 void desk_renderer_poll(Desk *d){
@@ -1779,7 +1789,8 @@ void desk_renderer_poll(Desk *d){
 #ifdef DESK_WITH_G2D
     if(r->g2d){
         int glowing=d->clock_notice_visible&&r->active&&!r->rotation&&r->motion.view.notice&&r->motion.kind==STILL&&!r->queued;
-        int local=(r->cue.layer&&r->cue.next!=UINT64_MAX)||d->scroll.dirty||d->scroll.coasting||((r->plots.running||r->digits.count)&&r->active&&!r->pending_native&&d->display.state==DESK_DISPLAY_ACTIVE)||r->ring.running||r->dock.running||selectors_running(r)||glowing||d->notice_start;
+        int data_live=(r->plots.running||r->digits.count||r->music_last)&&r->active&&!r->pending_native&&d->display.state==DESK_DISPLAY_ACTIVE;
+        int local=(r->cue.layer&&r->cue.next!=UINT64_MAX)||d->scroll.dirty||d->scroll.coasting||data_live||r->ring.running||r->dock.running||selectors_running(r)||glowing||d->notice_start;
         if(!r->motion.dragging&&r->motion.kind==STILL)
             tick=desk_g2d_ui_tick(r->g2d,local,now,&sample);
         if(!glowing||tick)desk_g2d_ripple(r->g2d,glowing,d->clock_notice_started,r->shadow,(uint64_t)r->full_frames+r->partial_frames);
@@ -1818,15 +1829,18 @@ void desk_renderer_poll(Desk *d){
     lv_disp_set_default(r->display);
     if(tick||!d->notice_start)notification_overlay(d,r,now);
     if(!r->active||strcmp(dj_str(d->settings,"mode","cards"),"cards")||d->display.state==DESK_DISPLAY_OFF){
+        r->music_last=0;
         ui_present(r,now);companion_overlay(d,r);r->last_poll=now;return;
     }
     if(now>r->last_poll){
         uint64_t elapsed=now-r->last_poll;
         lv_tick_inc((uint32_t)(elapsed>1000?1000:elapsed));r->last_poll=now;
     }
-    if(tick&&r->motion.kind==STILL&&!r->motion.dragging&&(r->plots.running||r->digits.count)&&
+    int music_due=r->music_plots&&now>=r->music_due;
+    if(tick&&r->motion.kind==STILL&&!r->motion.dragging&&(r->plots.running||r->digits.count||music_due)&&
        !r->pending_native&&!r->queued&&!r->staging&&!d->home.pressed){
         int hz=(int)dj_num(d->settings,"fpsLimit",60);
+        if(music_due)music_advance(d,r,now);
         if(digit_advance(&r->digits,sample,hz,tick>0,r->motion_style))r->ui_pending|=UI_DIGITS;
         if(r->plots.running)spark_advance(r,now,sample,hz,tick>0);
     }
@@ -1877,6 +1891,7 @@ void desk_renderer_poll(Desk *d){
 }
 static void free_line_points(lv_event_t *event);
 #include "dense_plot.h"
+#include "music_plot.inc"
 #include "spark_plot.h"
 /* Numeric reels and plots yield to touch. Time under a finger is not a
  * missed animation deadline: resume each live item at its last phase. A
@@ -2081,6 +2096,7 @@ static void node(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n){
         lv_img_set_size_mode(obj,LV_IMG_SIZE_MODE_REAL);lv_obj_set_pos(obj,x+(w-side)/2,y+(h-side)/2);
         lv_obj_set_style_img_recolor(obj,fg,0);lv_obj_set_style_img_recolor_opa(obj,LV_OPA_COVER,0);lv_obj_set_style_img_opa(obj,opacity,0);return;
     }
+    if(music_channel(n)){music_plot_create(r,screen,n,x,y,w,h,fg,radius,opacity);return;}
     if(plot_kind(n)){spark_create(d,r,screen,n,x,y,w,h,fg,bg,radius,opacity);return;}
     if(!strcmp(type,"text")){
         if(d->screen_terminal&&cJSON_IsNumber(dj_get(n,"terminalRow"))){
@@ -2190,6 +2206,9 @@ static void update_value(Desk *d,Renderer *r,lv_obj_t *screen,unsigned slot,cons
     }
     else if(!strcmp(type,"text"))digit_update(d,r,lv_obj_get_child(screen,(int)first),n,w,NULL);
     else if(!strcmp(type,"icon"))lv_obj_set_style_img_recolor(lv_obj_get_child(screen,(int)first),color(dj_str(n,"color","#F4F4F5")),0);
+    else if(music_channel(n)){
+        if(r->spans[slot].count)music_plot_update(d,r,lv_obj_get_child(screen,(int)first),n);
+    }
     else if(plot_kind(n)){if(r->spans[slot].count)spark_update(d,r,lv_obj_get_child(screen,(int)first),n);}
     else if(!strcmp(type,"rect"))lv_obj_set_style_bg_color(lv_obj_get_child(screen,(int)first),color(dj_str(n,"color","#E5E7EB")),0);
     else if(!strcmp(type,"progress")){

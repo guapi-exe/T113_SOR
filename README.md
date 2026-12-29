@@ -2,6 +2,8 @@
 
 DSC 实体屏的板端工程。当前设备版本为 `0.9.2-preview.1`，面板为 2048 × 1536，支持普通版（默认 128 MiB SPI NAND）与[充电电池版 V2](t113-desk/device/BATTERY.md)（默认 256 MiB SPI NAND）。桌面端和移动端应用独立维护。
 
+板端验证见[验收与复测](t113-desk/docs/ACCEPTANCE.md)。手机系统投屏见[Miracast](t113-desk/docs/MIRACAST.md)；配套软件在 [DSC](https://github.com/guapi-exe/DSC)。本仓库的源文件与可直接烧录的工厂镜像分开管理。
+
 ## 源码入口
 
 | 目录 | 内容 |
@@ -31,4 +33,6 @@ Linux 可省略 `-G`、`-A`，使用本机 C 编译器。该构建用于调试�
 - 使用已有 Tina SDK 交叉编译：[工具链文件](t113-desk/device/cmake/tina-arm.cmake) 与 [ARM 编译说明](t113-desk/device/README.md#build)。
 - 生成 SPI NAND 镜像：按[工厂构建说明](t113-desk/tools/factory_image/README.md)准备外部输入。从仓库根目录运行脚本，保留 `t113-desk/`、`tmp/` 和 `output/` 的相对位置。`tmp/` 和 `output/` 是本机输入与输出目录。
 - `bsp/` 收录本板的适配代码及参考配置。它不包含完整 Tina Linux、U-Boot 和厂商 SDK。原厂底包、编译工具、私有库、设备数据、签名密钥和成品镜像均在仓库外管理。
+- 内核显示缓存可用 `DSC_DISPLAY_CACHE` 指定（默认 `~/T113S3/build-cache/ipad4-display`）；底包输入基目录 `DSC_TINA_BASE` 默认为 `~/T113S3-build`。TF 入口 `bsp/boot/build_tf_boot.py` 另需 `DSC_ARM_GCC_ROOT`。板端 CMake 交叉编译前明确设置 `TINA_SDK`，常用路径 `~/T113S3/Tina-Linux`。
+- 副屏接收器支持[完整构建和按工厂底包压缩](t113-desk/tools/streaming/receiver/README.md)。只读基线不明时使用完整版本。
 - [第三方来源和许可](t113-desk/THIRD-PARTY-NOTICES.md)；各组件的原始许可证保留在对应目录。

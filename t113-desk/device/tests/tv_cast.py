@@ -60,14 +60,14 @@ class Controller:
             return r.headers,ET.fromstring(data) if data else None
         finally:
             c.close()
-    def soap(self,action,service=AV,expected=200,**args):
+    def soap(self,action,service=AV,expected=200,quote='"',**args):
         ns=SERVICE+service+':1'
         args=({'InstanceID':0} if service!=CM else {}) | ({'Channel':'Master'} if service==RC else {}) | args
         params=''.join(f'<{k}>{escape(str(v))}</{k}>' for k,v in args.items())
         data=('<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
               f'<u:{action} xmlns:u="{ns}">{params}</u:{action}></s:Body></s:Envelope>').encode()
         _,doc=self.request('/'+service+'/control','POST',data,
-                           {'SOAPACTION':f'"{ns}#{action}"','Content-Type':'text/xml; charset=utf-8'},expected)
+                           {'SOAPACTION':f'{quote}{ns}#{action}{quote}','Content-Type':'text/xml; charset=utf-8'},expected)
         if expected!=200:
             return doc.findtext('.//{*}errorCode')
         assert doc.find('.//{'+ns+'}'+action+'Response') is not None
@@ -180,7 +180,32 @@ def check_end(c,duration):
     raise AssertionError('Playback or display teardown timed out')
 
 
-def check(c,path,stall=False,finish=False):
+def check_audio_clock(c):
+    """Exercise both mute commands during playback, not just at idle."""
+    old = c.soap('GetVolume', RC)['CurrentVolume']
+    assert int(old) and c.soap('GetMute', RC)['CurrentMute'] == '0'
+    def advancing(label):
+        # The DLNA position is reported in whole seconds. The old driver
+        # stalled the DAC on mute, then rolled the clock back by 2–3 s.
+        first = last = c.soap('GetPositionInfo')['RelTime']
+        end = time.monotonic() + 2.6
+        while time.monotonic() < end:
+            time.sleep(.16)
+            now = c.soap('GetPositionInfo')['RelTime']
+            assert now >= last, (label, 'clock ran backwards', last, now)
+            last = now
+        assert last > first and c.info() == 'PLAYING', (label, first, last)
+    c.soap('SetMute', RC, DesiredMute=1)
+    advancing('mute')
+    c.soap('SetMute', RC, DesiredMute=0)
+    advancing('unmute')
+    c.soap('SetVolume', RC, DesiredVolume=0)
+    advancing('zero')
+    c.soap('SetVolume', RC, DesiredVolume=old)
+    advancing('restore')
+    print('Audio clock: mute / unmute / zero / restore passed', flush=True)
+
+def check(c,path,stall=False,finish=False,audio_clock=False):
     udn=discover(c.board,c.local)
     device=c.request('/description.xml')[1].find('{*}device')
     assert device.findtext('{*}UDN')==udn
@@ -189,7 +214,11 @@ def check(c,path,stall=False,finish=False):
         xml=c.request('/'+service+'.xml')[1]
         names={s.findtext('{*}name') for s in xml.findall('.//{*}stateVariable')}
         assert all(s.text in names for s in xml.findall('.//{*}relatedStateVariable'))
-    assert 'video/mp4' in c.soap('GetProtocolInfo',CM)['Sink']
+    sink=c.soap('GetProtocolInfo',CM)['Sink'].split(',')
+    for mime in ('video/mp4','video/x-m4v','audio/x-wav','audio/x-m4a','audio/mpeg','image/jpeg'):
+        assert f'http-get:*:{mime}:*' in sink
+    for quote in ("'",''):
+        assert c.soap('GetProtocolInfo',CM,quote=quote)['Sink'].split(',')==sink
     assert c.info() in ('NO_MEDIA_PRESENT','STOPPED'),'TV is in use'
     for bad in ['file:///tmp/invalid','http://127.0.0.1:17832/','http://'+c.board+':17832/','http://169.254.1.2/']:
         assert c.soap('SetAVTransportURI',CurrentURI=bad,CurrentURIMetaData='',expected=500)=='716'
@@ -222,6 +251,7 @@ def check(c,path,stall=False,finish=False):
             print('Playback:',p['RelTime'],p['TrackDuration'],flush=True)
             assert stats['gets']>0 and c.info()=='PLAYING'
             if path.suffix.lower() not in ('.jpg','.jpeg'):
+                if audio_clock:check_audio_clock(c)
                 c.soap('Pause');c.wait('PAUSED_PLAYBACK');time.sleep(.35)
                 frozen=c.soap('GetPositionInfo')['RelTime']
                 # Intentional pause must outlast the six-second decoder watchdog.
@@ -245,9 +275,12 @@ if __name__=='__main__':
     parser.add_argument('receiver');parser.add_argument('media',nargs='?',type=Path)
     parser.add_argument('--stall',action='store_true',help='Withhold the media body first, verify timeout, then retry normally')
     parser.add_argument('--finish',action='store_true',help='After seek, wait for natural completion and check the receiver again')
+    parser.add_argument('--audio-clock',action='store_true',help='Check mute/resume on a 20+ second MP4 with audio')
     opts=parser.parse_args()
+    if opts.audio_clock and (not opts.media or opts.media.suffix.lower()!='.mp4'):
+        parser.error('--audio-clock requires an MP4 sample with audio')
     if opts.finish and (not opts.media or opts.media.suffix.lower()!='.mp4'):
         parser.error('--finish requires an MP4 sample')
     if opts.stall and (not opts.media or opts.media.suffix.lower()!='.mp4'):
         parser.error('--stall requires an MP4 sample')
-    check(Controller(opts.receiver),opts.media,opts.stall,opts.finish)
+    check(Controller(opts.receiver),opts.media,opts.stall,opts.finish,opts.audio_clock)

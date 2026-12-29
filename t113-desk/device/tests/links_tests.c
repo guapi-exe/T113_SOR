@@ -213,6 +213,25 @@ static void fleet_test(Desk *d,const char *cards,const char *dir){
     CHECK(!strcmp(dj_str(entities->child,"name",""),"Desk light living area central work surface beside bookshelf 0")&&dj_bool(entities->child,"favorite",0)&&!dj_bool(entities->child,"control",0));
     cJSON_Delete(v);render(d,desk_find(d,"smart-home"));render(d,desk_find(d,"servers"));
 }
+static void paired_source_test(Desk *d){
+    const char *base="desktop-ssh://0123456789abcdef0123456789abcdef";
+    int status=0;cJSON *v=desk_links_exchange(d,NULL,&status);
+    int rev=(int)dj_num(dj_get(v,"config"),"revision",-1);
+    CHECK(dj_bool(dj_get(v,"features"),"desktopSsh",0)&&rev>=0);cJSON_Delete(v);
+    save(d,rev,"servers","{\"hosts\":[{\"name\":\"s\",\"base\":\"desktop-ssh://alice@host\"}]}",400);
+    save(d,rev,"servers","{\"hosts\":[{\"name\":\"s\",\"base\":\"desktop-ssh://0123456789abcdef0123456789abcdef\"}]}",200);
+    cJSON *cmd=dj_parse("{\"type\":\"desktop-sample\",\"source\":\"servers\",\"mount\":\"/\"}");
+    cJSON_AddNumberToObject(cmd,"revision",rev);cJSON_AddStringToObject(cmd,"base",base);
+    CHECK(!desk_links_exchange(d,cmd,&status)&&status==409);
+    dj_set(cmd,"revision",cJSON_CreateNumber(rev+1));
+    CHECK(!desk_links_exchange(d,cmd,&status)&&status==400);
+    cJSON_AddStringToObject(cmd,"metrics","node_memory_MemTotal_bytes 400\nnode_memory_MemAvailable_bytes 100\n");
+    v=desk_links_exchange(d,cmd,&status);CHECK(status==200&&dj_bool(v,"accepted",0));cJSON_Delete(v);
+    desk_links_tick(d);v=desk_links_snapshot(d,"servers");cJSON *m=dj_get(v,"items")->child;
+    CHECK(m&&dj_num(m,"memory",0)==75&&!dj_bool(m,"loading",1)&&!dj_get(m,"base"));cJSON_Delete(v);
+    dj_set(cmd,"mount",cJSON_CreateString("/other"));CHECK(!desk_links_exchange(d,cmd,&status)&&status==409);
+    cJSON_Delete(cmd);
+}
 int main(int argc,char **argv){
     Desk d;char dir[DESK_PATH];CHECK(argc>=3);CHECK(desk_mkdir(argv[2]));projections();
     snprintf(dir,sizeof dir,"%s/run-%llu",argv[2],(unsigned long long)desk_millis());CHECK(desk_init(&d,argv[1],dir,err));
@@ -239,5 +258,5 @@ int main(int argc,char **argv){
     CHECK(!dj_get(dj_get(data,"smart-home"),"confirm")&&dj_bool(dj_get(data,"smart-slot"),"waiting",0));
     char *s=cJSON_PrintUnformatted(v);CHECK(!strstr(s,"secret-for-test"));free(s);cJSON_Delete(v);
     save(&d,4,"smart-home","{\"entities\":[]}",200);
-    fleet_test(&d,argv[1],dir);desk_close(&d);return 0;
+    fleet_test(&d,argv[1],dir);paired_source_test(&d);desk_close(&d);return 0;
 }

@@ -4,7 +4,9 @@
 #define TV_RENDERER "urn:schemas-upnp-org:device:MediaRenderer:1"
 #define TV_SERVER "Linux/5.4 UPnP/1.0 DSC/1.0"
 #define TV_MULTICAST "239.255.255.250"
-#define TV_SINK "http-get:*:video/mp4:*,http-get:*:audio/mpeg:*,http-get:*:audio/wav:*,http-get:*:audio/mp4:*,http-get:*:image/jpeg:*"
+#define TV_SINK "http-get:*:video/mp4:*,http-get:*:video/x-m4v:*,http-get:*:audio/mpeg:*,http-get:*:audio/mp3:*," \
+                "http-get:*:audio/wav:*,http-get:*:audio/x-wav:*,http-get:*:audio/mp4:*,http-get:*:audio/x-m4a:*," \
+                "http-get:*:image/jpeg:*,http-get:*:image/jpg:*"
 #define TV_XML "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
 #define TV_VERSION "<specVersion><major>1</major><minor>0</minor></specVersion>"
 static const char *services[]={"AVTransport","RenderingControl","ConnectionManager"};
@@ -55,16 +57,24 @@ static void discovery(TV *v,uint64_t now){
             for(which=0;which<6;which++)if(!strcasecmp(st,targets[which]?targets[which]:v->uuid))break;
             if(which==6)continue;
         }
-        for(int i=0;i<8;i++)if(!v->search[i].due){
-            v->search[i].peer=p;v->search[i].target=which;
-            v->search[i].due=now+10+((++v->nonce*1103515245u+(unsigned)now)>>16)%128;v->searches++;break;
+        /* Phone controllers often send a burst of identical M-SEARCHes.
+         * Coalesce pending duplicates without suppressing later retries. */
+        int slot=-1;
+        for(int i=0;i<8;i++){
+            if(!v->search[i].due){if(slot<0)slot=i;continue;}
+            if(v->search[i].peer.sin_addr.s_addr==p.sin_addr.s_addr&&v->search[i].peer.sin_port==p.sin_port&&
+               (v->search[i].target==which||v->search[i].target==-1)){slot=-1;break;}
+        }
+        if(slot>=0){
+            v->search[slot].peer=p;v->search[slot].target=which;
+            v->search[slot].due=now+10+((++v->nonce*1103515245u+(unsigned)now)>>16)%128;v->searches++;
         }
     }
     for(int i=0;i<8;i++)if(v->search[i].due&&v->search[i].due<=now){
         advert(v,&v->search[i].peer,v->search[i].target,1);v->search[i].due=0;
     }
 }
-static void drop_peer(TVPeer *p){drop(&p->fd);free(p->photo);p->photo=NULL;}
+static void drop_peer(TVPeer *p){drop(&p->fd);free(p->photo);p->photo=NULL;p->file_part=p->keep=0;p->wait_file=0;}
 static void offline(TV *v){
     if(v->udp>=0&&v->http>=0&&*v->address)advert(v,NULL,-1,0);
     drop(&v->udp);drop(&v->http);
@@ -226,6 +236,7 @@ static int argument(const char *xml,const char *key,char *dst,size_t cap){
         int cdata=!strncmp(p,"<![CDATA[",9);if(cdata)p+=9;
         const char *last=cdata?strstr(p,"]]>"):strchr(p,'<');if(!last)return 0;
         const char *closing=last+(cdata?3:0);
+        while(isspace((unsigned char)*closing))closing++;
         if(strncmp(closing,"</",2))return 0;
         closing+=2;const char *q=closing+strcspn(closing,":>\r\n \t");if(*q==':')closing=q+1;
         if(strncmp(closing,key,k)||closing[k]!='>')return 0;
@@ -246,22 +257,30 @@ static int time_ms(const char *s){
     int h,m,t,n=0;
     if(sscanf(s,"%3d:%2d:%2d%n",&h,&m,&t,&n)!=3||h<0||h>595||m<0||m>59||t<0||t>59)return -1;
     if(s[n]&&(s[n]!='.'||!s[n+1]||s[n+1+strspn(s+n+1,"0123456789")]))return -1;
-    return ((h*60+m)*60+t)*1000;
+    int ms=((h*60+m)*60+t)*1000;
+    if(s[n])for(int place=100;place&&s[++n];place/=10)ms+=(s[n]-'0')*place;
+    return ms;
 }
 static void hms(char s[16],int ms){int t=ms/1000;snprintf(s,16,"%02d:%02d:%02d",t/3600,t/60%60,t%60);}
 static int kind_hint(const char *url,const char *body){
     size_t n=strcspn(url,"?");
-    if((n>=4&&!strncasecmp(url+n-4,".jpg",4))||(n>=5&&!strncasecmp(url+n-5,".jpeg",5))||strcasestr(body,"image/jpeg")||strstr(body,"object.item.imageItem"))return 1;
-    if((n>=4&&!strncasecmp(url+n-4,".mp3",4))||strcasestr(body,"audio/mpeg"))return 2;
-    if((n>=4&&!strncasecmp(url+n-4,".wav",4))||strcasestr(body,"audio/wav"))return 3;
-    if((n>=4&&!strncasecmp(url+n-4,".m4a",4))||strcasestr(body,"audio/mp4"))return 4;
+    if((n>=4&&!strncasecmp(url+n-4,".mp3",4))||strcasestr(body,"audio/mpeg")||strcasestr(body,"audio/mp3"))return 2;
+    if((n>=4&&!strncasecmp(url+n-4,".wav",4))||strcasestr(body,"audio/wav")||strcasestr(body,"audio/x-wav"))return 3;
+    if((n>=4&&!strncasecmp(url+n-4,".m4a",4))||strcasestr(body,"audio/mp4")||strcasestr(body,"audio/x-m4a")||strstr(body,"object.item.audioItem"))return 4;
+    if(strcasestr(body,"video/mp4")||strcasestr(body,"video/x-m4v")||strstr(body,"object.item.videoItem"))return 0;
+    if((n>=4&&!strncasecmp(url+n-4,".jpg",4))||(n>=5&&!strncasecmp(url+n-5,".jpeg",5))||strcasestr(body,"image/jpeg")||strcasestr(body,"image/jpg")||strstr(body,"object.item.imageItem"))return 1;
     return 0;
 }
 static int control(Desk *d,TVPeer *client,int service,const char *body,Xml *x){
     TV *v=d->tv;char action[160],a[64],dur[16],pos[16];
     if(tv_header(client->in,"SOAPACTION",action,sizeof action)!=1||strstr(body,"<!DOCTYPE")||strstr(body,"<!ENTITY"))return 401;
-    char *ns=action+(*action=='\"'),*name=strchr(ns,'#');if(!name)return 401;
-    *name++=0;name[strcspn(name,"\" ")]=0;
+    char *ns=action;
+    if(*ns=='\"'||*ns=='\''){
+        size_t n=strlen(ns);if(n<3||ns[n-1]!=*ns)return 401;
+        ns[n-1]=0;ns++;
+    }
+    char *name=strchr(ns,'#');if(!name)return 401;
+    *name++=0;
     if(strcmp(ns,targets[service+3]))return 401;
     const Method *m=methods;while(m->name&&(m->service!=service||strcmp(name,m->name)))m++;
     if(!m->name||!strstr(body,name))return 401;
@@ -385,12 +404,13 @@ static void notify(TV *v,TVSub *s,TVPeer *p,uint64_t now){
 #include "tv_phone.inc"
 static void web_reply(TVPeer *p,int code,const char *body,int html,int head){
     const char *status=code==200?"OK":code==403?"Forbidden":code==409?"Conflict":"Bad Request";
+    if(code!=200||p->photo)p->keep=0;
     int n=strlen(body);
     p->len=snprintf(p->out,sizeof p->out,"HTTP/1.1 %d %s\r\nContent-Type: %s; charset=utf-8\r\n"
         "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
         "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
         "img-src blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'\r\n"
-        "Content-Length: %d\r\nConnection: close\r\n\r\n%s",code,status,html?"text/html":"application/json",n,head?"":body);
+        "Content-Length: %d\r\nConnection: %s\r\n\r\n%s",code,status,html?"text/html":"application/json",n,p->keep?"keep-alive":"close",head?"":body);
     if(p->len<0||p->len>=TV_REPLY)p->len=0;
 }
 static int web_auth(const TV *v,const TVPeer *p,int post){
@@ -408,11 +428,14 @@ static void web_status(TV *v,TVPeer *p){
         v->name,running(v),v->paused,v->photo==1,v->failed,v->owner&&v->owner!=p->ip,v->next_play||v->stopping);
     web_reply(p,200,buf,0,0);
 }
+#include "tv_file_web.inc"
 static void web_action(Desk *d,TVPeer *p,const char *op,const char *body){
     TV *v=d->tv;
     if(!web_auth(v,p,1)){web_reply(p,403,"{}",0,0);return;}
     if(!strcmp(op,"status")){web_status(v,p);return;}
+    if(!strcmp(op,"next")){web_file_next(v,p,desk_millis());return;}
     if(v->owner&&v->owner!=p->ip){web_reply(p,409,"{}",0,0);return;}
+    if(!strcmp(op,"file")){web_file_begin(d,p,body);return;}
     if(!strcmp(op,"url")){
         if(strlen(body)>=TV_URL||!media_url(body,p->ip))goto invalid;
         reset_item(d);v->owner=p->ip;strcpy(v->url,body);v->photo=kind_hint(body,"");
@@ -478,12 +501,16 @@ static void route_tv(Desk *d,TVPeer *p,const char *body,uint64_t now){
 }
 static void exchange(Desk *d,TVPeer *p,uint64_t now){
     if(now>=p->expires){drop_peer(p);return;}
-    if(!p->len&&p->photo){
+    if(p->wait_file){
+        web_file_next(d->tv,p,now);
+        if(!p->len)return;
+    }else if(!p->len&&p->photo){
         int left=p->total-p->bytes;
         int n=recv(p->fd,p->out,left>TV_REPLY?TV_REPLY:left,0);
         if(n<0&&(errno==EAGAIN||errno==EINTR))return;
         if(n<=0){drop_peer(p);return;}
-        web_photo(d,p,p->out,n,p->total);
+        if(p->file_part)web_file_block(d->tv,p,p->out,n,p->total);
+        else web_photo(d,p,p->out,n,p->total);
         if(!p->len)return;
     }else if(!p->len){
         int n=recv(p->fd,p->in+p->used,TV_BODY-p->used,0);
@@ -496,22 +523,36 @@ static void exchange(Desk *d,TVPeer *p,uint64_t now){
         int size=tv_header(p->in,"Content-Length",buf,sizeof buf);
         if(size>0)size=integer(buf,3*1024*1024);
         if(size<0||tv_header(p->in,"Transfer-Encoding",buf,sizeof buf)!=0)reply(p,400,0,0,"");
-        else if(!strncmp(p->in,"POST /cast/photo ",17)){
+        else if(!strncmp(p->in,"POST /cast/block ",17)){
+            /* Each block is authenticated again. Reuse only complete HTTP/1.1
+             * browser traffic; leave photos, DLNA and errors close-delimited. */
+            int connection=tv_header(p->in,"Connection",buf,sizeof buf);
+            p->keep=!strncmp(p->in+17,"HTTP/1.1\r\n",10)&&
+                (!connection||(connection==1&&!strcasecmp(buf,"keep-alive")));
+            web_file_block(d->tv,p,end,available,size);
+            if(!p->len)return;
+        }else if(!strncmp(p->in,"POST /cast/photo ",17)){
             web_photo(d,p,end,available,size);
             if(!p->len)return;
         }else if(size>TV_BODY-(end-p->in)||memchr(end,0,available))reply(p,400,0,0,"");
         else{
             if(available<size)return;
             end[size]=0;route_tv(d,p,end,now);
+            if(!p->len)return;
         }
     }
     int n=send(p->fd,p->out+p->sent,p->len-p->sent,MSG_NOSIGNAL);
     if(n<0&&(errno==EAGAIN||errno==EINTR||errno==EINPROGRESS||errno==ENOTCONN))return;
-    if(n<=0||(p->sent+=n)>=p->len)drop_peer(p);
+    if(n<=0){drop_peer(p);return;}
+    if((p->sent+=n)<p->len)return;
+    if(!p->keep){drop_peer(p);return;}
+    p->keep=p->used=p->sent=p->len=p->total=p->bytes=0;
+    p->expires=now+3000;
 }
 static void network(Desk *d,uint64_t now){
     TV *v=d->tv;if(v->probe_at<=now)wifi(d,now);
     if(v->udp<0)return;
+    web_file_poll(v);
     discovery(v,now);
     int empty=0;
     for(int i=0;i<TV_PEERS;i++){

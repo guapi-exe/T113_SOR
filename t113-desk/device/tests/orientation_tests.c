@@ -24,7 +24,24 @@ int main(int argc,char **argv){
     REQUIRE(apply(&d,"{\"automatic\":true,\"landscapeOnly\":true}"));
     REQUIRE(pose(&d,0,-1000,0,8)==0&&pose(&d,1000,0,0,8)==0);
     REQUIRE(pose(&d,0,1000,0,4)==0&&pose(&d,0,1000,0,4)==180);
-    REQUIRE(pose(&d,-1000,0,0,8)==180&&pose(&d,0,0,1000,8)==180);
+    REQUIRE(pose(&d,-1000,0,0,8)==180);
+    /* Enter/exit on the same stable side pose. A stale or flat sensor must
+     * not start a quarter turn based on the previous orientation. */
+    REQUIRE(desk_orientation_target(&d.orientation,1,stamp)==270);
+    REQUIRE(desk_orientation_target(&d.orientation,0,stamp)==180);
+    REQUIRE(desk_orientation_target(&d.orientation,1,stamp+1100)==180);
+    REQUIRE(pose(&d,0,0,1000,8)==180&&desk_orientation_target(&d.orientation,1,stamp)==180);
+    DeskOrientation held=d.orientation;held.applied=270;
+    REQUIRE(desk_orientation_target(&held,1,stamp)==270&&desk_orientation_target(&held,0,stamp)==180);
+    REQUIRE(pose(&d,1000,0,0,8)==180&&desk_orientation_target(&d.orientation,1,stamp)==90);
+    REQUIRE(d.orientation.landscape_only&&d.orientation.last_horizontal==180);
+    /* A live app stream can follow the side pose too. An open cast session
+     * alone (e.g. JPEG) cannot relax the saved desktop filter. */
+    d.cast_avc=1;
+    REQUIRE(desk_orientation_poll(&d,stamp)&&desk_rotation(&d)==90);
+    REQUIRE(!desk_orientation_poll(&d,stamp)&&d.orientation.last_horizontal==180);
+    d.cast_avc=0;
+    REQUIRE(desk_orientation_poll(&d,stamp)&&desk_rotation(&d)==180);
     /* Exercise a real homepage hit target through the physical 180-degree transform. */
     REQUIRE(desk_render(&d,err));const cJSON *nodes=dj_get(d.frame,"nodes"),*label=NULL;
     for(const cJSON *n=nodes->child;n;n=n->next)if(!strcmp(dj_str(n,"text",""),"亮度")){label=n;break;}
@@ -35,7 +52,7 @@ int main(int argc,char **argv){
     REQUIRE(desk_orientation_poll(&d,stamp)&&desk_rotation(&d)==0);
     /* Choose a manual portrait, then enable the horizontal filter while still side-on. */
     REQUIRE(pose(&d,0,1000,0,8)==180);REQUIRE(apply(&d,"{\"automatic\":false,\"locked\":90}"));
-    REQUIRE(pose(&d,-1000,0,0,8)==90);REQUIRE(apply(&d,"{\"automatic\":true,\"landscapeOnly\":true}"));REQUIRE(desk_rotation(&d)==180);
+    REQUIRE(pose(&d,-1000,0,0,8)==90&&desk_orientation_target(&d.orientation,1,stamp)==90);REQUIRE(apply(&d,"{\"automatic\":true,\"landscapeOnly\":true}"));REQUIRE(desk_rotation(&d)==180);
     desk_orientation_init(&d);REQUIRE(d.orientation.enabled&&d.orientation.landscape_only&&d.orientation.secondary&&d.orientation.reference==180&&d.orientation.sense==-1);
     REQUIRE(pose(&d,-1000,0,0,8)==180&&pose(&d,0,-1000,0,8)==0);
     REQUIRE(apply(&d,"{\"landscapeOnly\":false}"));REQUIRE(pose(&d,-1000,0,0,8)==270&&pose(&d,1000,0,0,8)==90);

@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd /home/guapi/Desktop/T113S3/Tina-Linux/tmp/dsc-audio-20261204
+cd "${TINA_SDK:-$HOME/T113S3/Tina-Linux}/tmp/dsc-audio-20261204"
 cp native-before.dtb native-audio.dtb
 for node in codec@2030000 dummy_cpudai@203034c sound@2030340; do
     fdtput -t s native-audio.dtb /soc@3000000/$node status okay

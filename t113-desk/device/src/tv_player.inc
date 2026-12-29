@@ -228,7 +228,7 @@ static int media_start(MediaFetch *f){
     if(partial)snprintf(extra,sizeof extra,"Content-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\n",f->first,f->last,f->total,f->last-f->first+1);
     else if(f->length>=0)snprintf(extra,sizeof extra,"Content-Length: %lld\r\n",f->length);
     int n=snprintf(header,sizeof header,"HTTP/1.1 %s\r\nContent-Type: %s\r\nAccept-Ranges: bytes\r\n%sConnection: close\r\n\r\n",
-        partial?"206 Partial Content":"200 OK",type==1?"video/mp4":type==2?"audio/mpeg":"audio/wav",extra);
+        partial?"206 Partial Content":"200 OK",type==1?(source.photo==4?"audio/mp4":"video/mp4"):type==2?"audio/mpeg":"audio/wav",extra);
     return media_send(f->client,header,n);
 }
 static int media_bytes(MediaFetch *f,const unsigned char *p,size_t n){
@@ -249,14 +249,54 @@ static size_t media_body(char *data,size_t size,size_t count,void *arg){
     if(f->status>=300&&f->status<400)return n;
     if(f->status!=200&&f->status!=206)return 0;
     if(!f->sent){
-        while(left&&f->used<sizeof f->prefix){f->prefix[f->used++]=*p++;left--;}
-        if(f->used<sizeof f->prefix)return n;
+        if(!f->first||f->photo){
+            while(left&&f->used<sizeof f->prefix){f->prefix[f->used++]=*p++;left--;}
+            if(f->used<sizeof f->prefix)return n;
+        }
         if(!media_start(f)||!media_bytes(f,f->prefix,f->used))return 0;
         f->sent=1;
     }
     return !left||media_bytes(f,p,left)?n:0;
 }
+/* Browser File.slice supplies only the range Cedar currently wants. Serialize
+ * each individual request/reply, never a whole range: a tail metadata probe
+ * must make progress even while the first demux connection is backpressured. */
+static pthread_mutex_t file_lock=PTHREAD_MUTEX_INITIALIZER;
+static int fetch_phone_file(MediaFetch *f,const char *range){
+    int64_t pos,stop;
+    if(!tv_file_range(range,source.file_size,&pos,&stop))return 0;
+    f->status=*range?206:200;f->first=pos;f->last=stop-1;f->total=source.file_size;f->length=stop-pos;
+    /* The vendor demuxer can start on the first tiny HTTP read and then
+     * starve before its first IDR has left the queue. Feed a short burst
+     * for an opening MP4 range only. Keep seeks, audio and tails immediate. */
+    int burst=!pos&&!source.photo&&stop>=4*TV_FILE_BLOCK?4:1;
+    char *data=malloc((size_t)burst*TV_FILE_BLOCK);
+    if(!data&&burst>1){burst=1;data=malloc(TV_FILE_BLOCK);}
+    if(!data)return 0;
+    size_t queued=0;uint64_t until=0;
+    while(pos<stop){
+        int n=stop-pos>TV_FILE_BLOCK?TV_FILE_BLOCK:(int)(stop-pos);
+        TVFileRead request={pos,n,0};
+        pthread_mutex_lock(&file_lock);
+        int ok=send(4,&request,sizeof request,MSG_NOSIGNAL)==sizeof request&&recv(4,data+queued,n,MSG_TRUNC)==n;
+        if(!ok)shutdown(4,SHUT_RDWR);
+        pthread_mutex_unlock(&file_lock);
+        if(!ok)break;
+        if(pos==f->first){
+            __atomic_store_n(&received_header,1,__ATOMIC_RELEASE);
+            message(3,'H',f->status,0);
+        }
+        if(burst>1&&!queued)until=desk_millis()+240;
+        queued+=n;pos+=n;
+        if(queued<(size_t)burst*TV_FILE_BLOCK&&pos<stop&&desk_millis()<until)continue;
+        if(media_body(data,1,queued,f)!=queued){free(data);return 0;}
+        if(burst>1){char *small=realloc(data,TV_FILE_BLOCK);if(small)data=small;burst=1;}
+        queued=0;
+    }
+    free(data);return pos==stop&&f->sent;
+}
 static int fetch_media(MediaFetch *f,const char *range){
+    if(source.file_size)return fetch_phone_file(f,range);
     CURL *c=curl_easy_init();if(!c)return 0;
     /* The firmware ships libcurl 7.x. Use the long mask ABI also on newer SDKs. */
 #pragma clang diagnostic push
@@ -349,7 +389,7 @@ static int tv_notify(void *opaque,int msg,int ext,void *param){
     if(msg==5||msg==6)message(3,'U',msg==5,0);
     if(msg==1||msg==3)__atomic_store_n(&finished,msg,__ATOMIC_RELEASE);
     if(msg==11)__atomic_add_fetch(&delivered,1,__ATOMIC_RELAXED);
-    if(msg==12)__atomic_store_n(&has_audio,1,__ATOMIC_RELEASE);
+    if(msg==12&&!__atomic_exchange_n(&has_audio,1,__ATOMIC_ACQ_REL))message(3,'a',0,0);
     return 0;
 }
 static int layer_rect(int fd,int *w,int *h){
@@ -439,7 +479,9 @@ static int tv_play(TVApi *api,void *p,int display){
     int vw=size>>16,vh=size&65535;
     if(source.angle==90||source.angle==270){int tmp=vw;vw=vh;vh=tmp;}
     if(size)fit_media(api,p,vw,vh);
-    if(api->Start(p)<0)return 0;
+    /* This SDK subtracts 20 from SetVolume. Do not amplify or quantise
+     * volume in the decoder; the parent owns the ramp and both PA gates. */
+    if(api->SetVolume(p,20)<0||api->Start(p)<0)return 0;
     message(3,'B',duration,__atomic_load_n(&format_checked,__ATOMIC_ACQUIRE));
     struct pollfd ctrl={3,POLLIN,0};
     while(1){
@@ -472,7 +514,7 @@ static int tv_play(TVApi *api,void *p,int display){
         }
         api->GetCurrentPosition(p,&position);
         uint64_t tick=desk_millis();
-        if(!shown||tick>=measure_at){
+        if(tick>=measure_at){
             struct rlimit lim;unsigned long pages;
             FILE *f=fopen("/proc/self/statm","r");
             if(f){
@@ -484,7 +526,7 @@ static int tv_play(TVApi *api,void *p,int display){
         }
         unsigned frames=__atomic_load_n(&delivered,__ATOMIC_RELAXED);
         message(3,'T',position,shown+2*__atomic_load_n(&has_audio,__ATOMIC_ACQUIRE)+4*(frames&0x1fffffffU));
-        if(poll(&ctrl,1,shown?180:90)<1)continue;
+        if(poll(&ctrl,1,shown||source.photo>=2?180:90)<1)continue;
         Signal cmd;
         if(recv(3,&cmd,sizeof cmd,0)!=sizeof cmd||cmd.op=='Q'){success=1;break;}
         if(cmd.op=='P'&&paused!=cmd.value){
@@ -518,7 +560,7 @@ static int tv_play(TVApi *api,void *p,int display){
             if(held>=0)held_angle=cmd.value;
         }else if(cmd.op=='S'){
             if(api->SeekTo(p,cmd.value)<0)message(3,'S',-1,0);
-        }else if(cmd.op=='V')api->SetVolume(p,cmd.value/5);
+        }
     }
     api->Stop(p);if(held>=0)close(held);return success;
 }
@@ -550,8 +592,12 @@ int desk_tv_player(void){
     prctl(PR_SET_NAME,"dsc-tv-player",0,0,0);
     int oom=open("/proc/self/oom_score_adj",O_WRONLY|O_CLOEXEC);
     if(oom>=0){ssize_t n=write(oom,"800",3);close(oom);(void)n;}
-    if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()<=1||recv(3,&source,sizeof source,0)!=sizeof source||
-       source.url[TV_URL-1]||!media_url(source.url,source.sender)||curl_global_init(CURL_GLOBAL_DEFAULT))return 2;
+    if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()<=1||recv(3,&source,sizeof source,0)!=sizeof source||source.url[TV_URL-1])return 2;
+    if(source.file_size){
+        struct timeval timeout={9,0};
+        if(strcmp(source.url,"dsc:phone")||source.file_size<16||source.file_size>TV_FILE_LIMIT||source.photo==1||
+           setsockopt(4,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout))return 2;
+    }else if(!media_url(source.url,source.sender)||curl_global_init(CURL_GLOBAL_DEFAULT))return 2;
     if(source.photo==1){
         MediaFetch f={.client=-1,.photo=1};
         if(!fetch_media(&f,NULL))return 3;
@@ -564,7 +610,7 @@ int desk_tv_player(void){
     int display=open("/dev/disp",O_RDWR|O_CLOEXEC),w,h;
     if(display<0||layer_rect(display,&w,&h))return 5;
     void *p=api.Create(0);if(!p)return 6;
-    api.SetNotifyCallback(p,tv_notify,NULL);api.SetVolume(p,source.volume/5);
+    api.SetNotifyCallback(p,tv_notify,NULL);
     if(api.SetHoldLastPicture)api.SetHoldLastPicture(p,0);
     __atomic_store_n(&wanted_angle,source.angle,__ATOMIC_RELEASE);
     api.SetDisplayRect(p,0,0,2048,1536);

@@ -119,6 +119,15 @@ static int origin(const char *s){
 }
 static int cancelled(Job *j);
 #include "links_ssh.inc"
+/* The desktop owns SSH authorization. This handle is not an address; it must
+ * never be handed to curl, a shell or the on-screen SSH helper. */
+static int paired_host(const char *base){
+    const char *prefix="desktop-ssh://";
+    if(!starts(base,prefix))return 0;
+    const char *p=base+strlen(prefix);
+    return strlen(p)==32 && strspn(p,"0123456789abcdef")==32;
+}
+static int paired_config(const cJSON *host){return paired_host(dj_str(host,"base",""));}
 static int allowed_icon(const char *s){
     const char *icons[]={"lightbulb","plug","fan","thermometer","droplet","door-open","monitor","house","activity","power","wind","gauge","sun","moon","music","eye","bell","cloud","wifi","cpu"};
     for(size_t i=0;i<sizeof(icons)/sizeof(*icons);i++)if(eq(icons[i],s))return 1;
@@ -141,8 +150,9 @@ static cJSON *section(const char *id,const cJSON *v,const cJSON *old){
         list=cJSON_AddArrayToObject(out,"hosts");
         cJSON_ArrayForEach(item,hosts){
             const char *base=dj_str(item,"base",""),*mount=dj_str(item,"mount","/"),*name=dj_str(item,"name","");
-            int ssh=ssh_config(item);
-            if(!safe_text(name,48)||!(ssh?ssh_origin(base):origin(base))||*mount!='/'||!safe_text(mount,90)||strpbrk(mount,"\"\\"))goto invalid;
+            int ssh=ssh_config(item),paired=paired_host(base);
+            if(paired&&(!ssh_mount(mount)||dj_get(item,"user")||dj_get(item,"fingerprint")))goto invalid;
+            if(!safe_text(name,48)||!(paired||(ssh?ssh_origin(base):origin(base)))||*mount!='/'||!safe_text(mount,90)||strpbrk(mount,"\"\\"))goto invalid;
             for(cJSON *other=list->child;other;other=other->next)
                 if(eq(name,dj_str(other,"name",""))||(eq(base,dj_str(other,"base",""))&&eq(mount,dj_str(other,"mount",""))))goto invalid;
             cJSON *host=cJSON_CreateObject();cJSON_AddItemToArray(list,host);
@@ -303,7 +313,7 @@ void desk_links_close(Desk *d){
     cJSON_Delete(l->catalog);cJSON_Delete(l->config);cJSON_Delete(l->slot);free(l);d->links=NULL;
 }
 static int start_job(Links *l,int i,uint64_t now,int op,const cJSON *target){
-    Feed *f=&l->feed[i];cJSON *config=config_for(l,i);if(!config||f->job)return 0;
+    Feed *f=&l->feed[i];cJSON *config=config_for(l,i);if(!config||f->job||(i>=FEED_NODE&&paired_config(config)))return 0;
     Job *j=calloc(1,sizeof(*j));
     if(j){
         j->config=dj_clone(config);j->index=i;j->operation=op;
@@ -379,6 +389,12 @@ int desk_links_tick(Desk *d){
         Feed *f=l->feed+i;
         if(f->job||!config_for(l,i)||now<f->next||(i==FEED_HA&&l->operation))continue;
         if(!watch(d,i)&&(!f->requested||f->next)&&!(i==FEED_HA&&l->discover))continue;
+        if(i>=FEED_NODE&&paired_config(config_for(l,i))){
+            if(f->updated&&now-f->updated>60000&&!f->error){
+                f->error="等待电脑连接";l->slot_at=0;desk_card_invalidate_auto(d,"servers");render|=visible(d,"servers");
+            }
+            continue;
+        }
         int ssh=i>=FEED_NODE&&ssh_config(config_for(l,i));
         if(ssh&&ssh_busy)continue;
         l->cursor=(i+1)%FEED_COUNT;
@@ -409,7 +425,7 @@ cJSON *desk_links_snapshot(Desk *d,const char *id){
             const cJSON *config=config_for(l,i);if(!config)continue;
             cJSON *a=feed_value(&l->feed[i],i,now);cJSON_AddItemToArray(items,a);
             cJSON_AddStringToObject(a,"name",dj_str(config,"name",""));cJSON_AddStringToObject(a,"mount",dj_str(config,"mount","/"));
-            cJSON_AddStringToObject(a,"via",ssh_config(config)?"SSH":"Exporter");
+            cJSON_AddStringToObject(a,"via",paired_config(config)?"本机 SSH":ssh_config(config)?"SSH":"Exporter");
             const char *hidden[]={"_idle","_total","_boot","_stamp","_remote","_rx","_tx"};
             for(size_t k=0;k<sizeof(hidden)/sizeof(*hidden);k++)cJSON_DeleteItemFromObjectCaseSensitive(a,hidden[k]);
         }
@@ -444,12 +460,63 @@ cJSON *desk_links_snapshot(Desk *d,const char *id){
     }
     return cJSON_CreateObject();
 }
+/* Accept only bounded samples for a saved, still-current local binding.
+ * Transport status is an enum, never arbitrary SSH stderr. */
+static int desktop_sample(Desk *d,const cJSON *cmd){
+    Links *l=d->links;uint64_t now=desk_millis();
+    const char *base=dj_str(cmd,"base",""),*mount=dj_str(cmd,"mount","");
+    if(!paired_host(base)||!ssh_mount(mount))return 400;
+    int i;for(i=FEED_NODE;i<FEED_COUNT;i++){
+        cJSON *host=config_for(l,i);
+        if(host&&eq(dj_str(host,"base",""),base)&&eq(dj_str(host,"mount","/"),mount))break;
+    }
+    if(i==FEED_COUNT)return 409;
+    Feed *f=l->feed+i;
+    const char *code=dj_str(cmd,"error",""),*text=dj_str(cmd,"metrics","");
+    if(*code){
+        const char *message=eq(code,"auth")?"SSH 认证失败":eq(code,"trust")?"请核对主机指纹":
+            eq(code,"timeout")?"SSH 连接超时":eq(code,"probe")?"指标不可用":eq(code,"offline")?"SSH 连接失败":NULL;
+        if(!message||*text)return 400;
+        f->error=message;
+    }else{
+        if(!*text||strlen(text)>32768)return 400;
+        size_t size=strlen(text)+1;char *sample=malloc(size);if(!sample)return 500;
+        memcpy(sample,text,size);
+        cJSON *data=desk_links_metrics(sample,mount,f->data);free(sample);
+        if(!data)return 400;
+        cJSON_Delete(f->data);f->data=data;f->updated=now;f->error=NULL;
+    }
+    f->requested=now;f->next=now+60000;l->check_at=0;l->slot_at=0;
+    return 200;
+}
+/* Never replace a current on-device calendar, or apply an earlier account's
+ * grid. The companion sends only dated cells, using the same parser as curl. */
+static int desktop_calendar(Desk *d,const cJSON *cmd){
+    Links *l=d->links;Feed *f=l->feed+FEED_GIT;const cJSON *cfg=config_for(l,FEED_GIT);
+    if(!cfg||f->job||!eq(dj_str(cfg,"login",""),dj_str(cmd,"login","")))return 409;
+    if(f->data&&dj_get(f->data,"calendar")&&!dj_get(f->data,"calendarError"))return 409;
+    const char *cells=dj_str(cmd,"cells","");if(!*cells||strlen(cells)>24576)return 400;
+    cJSON *cal=desk_links_calendar(cells);if(!cal)return 400;
+    if(!f->data)f->data=cJSON_CreateObject();
+    dj_set(f->data,"calendar",cal);dj_set(f->data,"_calendarAt",cJSON_CreateNumber((double)desk_millis()));
+    cJSON_DeleteItemFromObjectCaseSensitive(f->data,"calendarError");
+    return 200;
+}
 cJSON *desk_links_exchange(Desk *d,const cJSON *cmd,int *status){
     Links *l=d->links;*status=200;
     if(!l){*status=404;return NULL;}
     if(cmd){
         const char *type=dj_str(cmd,"type",""),*id=dj_str(cmd,"source","");
         if(!desk_links_card(id)||!cJSON_IsObject(cmd)){*status=400;return NULL;}
+        if(eq(type,"desktop-sample")||eq(type,"desktop-calendar")){
+            if(dj_num(cmd,"revision",-1)!=dj_num(l->config,"revision",0)){*status=409;return NULL;}
+            *status=eq(type,"desktop-sample")&&eq(id,"servers")?desktop_sample(d,cmd):
+                    eq(type,"desktop-calendar")&&eq(id,"github")?desktop_calendar(d,cmd):400;
+            if(*status!=200)return NULL;
+            desk_card_invalidate_auto(d,id);desk_card_invalidate_auto(d,"smart-slot");
+            if(visible(d,id)||visible(d,"smart-slot"))d->card_redraw_pending=1;
+            cJSON *ok=cJSON_CreateObject();cJSON_AddBoolToObject(ok,"accepted",1);return ok;
+        }
         if(eq(type,"discover")||eq(type,"catalog")){
             if(!eq(id,"smart-home")||!config_for(l,FEED_HA)||!l->network){*status=400;return NULL;}
             if(dj_num(cmd,"revision",-1)!=dj_num(l->config,"revision",0)){*status=409;return NULL;}
@@ -480,6 +547,7 @@ cJSON *desk_links_exchange(Desk *d,const cJSON *cmd,int *status){
     cJSON *features=cJSON_AddObjectToObject(out,"features");
     cJSON_AddNumberToObject(features,"hosts",HOST_COUNT);cJSON_AddNumberToObject(features,"entities",ENTITY_COUNT);
     cJSON_AddBoolToObject(features,"rooms",1);cJSON_AddBoolToObject(features,"ssh",ssh_supported());
+    cJSON_AddBoolToObject(features,"desktopSsh",1);cJSON_AddBoolToObject(features,"desktopCalendar",1);
     cJSON *ssh=cJSON_AddObjectToObject(out,"ssh"),*peers=cJSON_AddArrayToObject(ssh,"peers");
     for(int i=FEED_NODE;i<FEED_COUNT;i++){
         cJSON *v=config_for(l,i);if(!v||!ssh_config(v))continue;
