@@ -123,7 +123,7 @@ static const char *transport(const TV *v){
     return *v->url?"STOPPED":"NO_MEDIA_PRESENT";
 }
 static int running(const TV *v){return v->playing||v->next_play;}
-static int menu_rows(const TV *v){return v->mirror&&v->visual?5:!running(v)?2:v->playing&&v->photo!=1?4:3;}
+static int menu_rows(const TV *v){return v->mirror&&v->visual?CAST_MIRROR_ROWS:!running(v)?2:v->playing&&v->photo!=1?4:3;}
 int desk_tv_idle(const Desk *d){
     const TV *v=d->tv;
     if(!v)return 1;
@@ -617,6 +617,7 @@ cJSON *desk_tv_snapshot(const Desk *d){
     cJSON_AddBoolToObject(r,"menuOpen",d->cast_menu.rows!=0);
     cJSON_AddBoolToObject(r,"browserFile",v->file_size&&running(v));
     cJSON_AddNumberToObject(r,"menuFocus",d->cast_menu.focus);
+    if(v->mirror)cJSON_AddBoolToObject(r,"followDisplay",!d->cast_turn);
     cJSON_AddStringToObject(r,"name",v->name);cJSON_AddStringToObject(r,"address",v->address);
     cJSON_AddStringToObject(r,"transport",transport(v));cJSON_AddNumberToObject(r,"error",v->failed);
     cJSON_AddNumberToObject(r,"playerCode",v->player_error);

@@ -118,6 +118,31 @@ static void menu_tests(void){
     CHECK(!menu("{\"type\":\"touch\",\"phase\":\"down\",\"x\":0.458,\"y\":0.5}",2));
     CHECK(menu("{\"type\":\"touch\",\"phase\":\"up\",\"x\":0.458,\"y\":0.5}",2)==CAST_EXIT);
     screen.orientation.applied=0;free(ref);free(rotated);
+    /* Mobile and native WFD have different transport actions below the two
+     * picture controls. A turn must not leak to the next session or desktop. */
+    for(int rows=CAST_PHONE_ROWS;rows<=CAST_MIRROR_ROWS;rows+=2){
+        screen.cast_avc=rows==CAST_PHONE_ROWS;
+        CHECK(!menu(press,rows)&&screen.cast_menu.has_view);
+        CHECK(cast_menu_action(&screen.cast_menu,1)==CAST_VIEW);
+        CHECK(cast_menu_action(&screen.cast_menu,2)==CAST_TURN);
+        CHECK(cast_menu_action(&screen.cast_menu,rows-1)==CAST_EXIT);
+        if(rows==CAST_MIRROR_ROWS){
+            CHECK(cast_menu_action(&screen.cast_menu,3)==CAST_PAUSE);
+            CHECK(cast_menu_action(&screen.cast_menu,4)==CAST_STOP);
+        }
+        CHECK(!menu(next,rows)&&!menu(next,rows));
+        for(int turn=1;turn<=5;turn++){
+            CHECK(!menu(press,rows)&&screen.cast_menu.focus==2);
+            CHECK(screen.cast_turn==turn%5&&screen.cast_menu.angle==(turn%5%4)*90);
+            CHECK(desk_rotation(&screen)==0);
+        }
+        CHECK(!menu(press,rows)&&screen.cast_menu.angle==90);
+        CHECK(!menu("{\"type\":\"back\"}",rows)&&!screen.cast_menu.rows);
+        CHECK(desk_cast_rotation(&screen)==90&&desk_rotation(&screen)==0);
+        CHECK(!menu(press,rows)&&screen.cast_menu.angle==90);
+        CHECK(!menu("{\"type\":\"rotate\",\"delta\":-1}",rows)&&menu(press,rows)==CAST_EXIT);
+        desk_cast_end(&screen);CHECK(!screen.cast_turn&&!desk_cast_rotation(&screen));
+    }
 }
 static void file_tests(void){
     int64_t a,b,total=6000000000LL;

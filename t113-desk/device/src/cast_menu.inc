@@ -1,7 +1,7 @@
 /* The decoder owns the video plane. Paint a separate panel only on change. */
 static int cast_menu_show(Desk *d,DeskCastMenu next){
     DeskCastMenu old=d->cast_menu;
-    next.has_view=next.rows==5||(next.rows==3&&d->cast_avc);
+    next.has_view=next.rows==CAST_MIRROR_ROWS||(next.rows==CAST_PHONE_ROWS&&d->cast_avc);
 #ifdef DSC_PHONE_VIDEO
     next.view=next.has_view?video_phone_view():0;
 #endif
@@ -22,7 +22,7 @@ void desk_cast_menu_refresh(Desk *d,int rows,int paused,uint64_t now){
     DeskCastMenu m=d->cast_menu;
     if(!m.rows)return;
     if(now>=m.until&&!d->orientation_contact){desk_cast_menu_close(d);return;}
-    int angle=desk_rotation(d);
+    int angle=desk_cast_rotation(d);
     if(m.rows==rows&&m.angle==angle&&m.paused==paused)return;
     /* Changing transport state must not move Exit under an existing press. */
     m.focus=m.down=0;m.rows=rows;m.angle=angle;m.paused=paused;
@@ -40,7 +40,7 @@ static int cast_menu_hit(Desk *d,const cJSON *event){
 }
 void desk_cast_menu_open(Desk *d,int rows,int paused){
     uint64_t now=desk_millis();
-    if(d->cast_menu.rows||!cast_menu_show(d,(DeskCastMenu){.rows=rows,.paused=paused,.angle=desk_rotation(d),.until=now+12000}))return;
+    if(d->cast_menu.rows||!cast_menu_show(d,(DeskCastMenu){.rows=rows,.paused=paused,.angle=desk_cast_rotation(d),.until=now+12000}))return;
     if(d->cast_touch.connected){
         DscCastTouch *t=&d->cast_touch;
         t->size=t->head=0;
@@ -58,7 +58,7 @@ int desk_cast_menu_input(Desk *d,const cJSON *event,int rows,int paused){
         return CAST_RETURN;
     }
     if(back){desk_cast_menu_close(d);return CAST_RETURN;}
-    if(m.rows!=rows||m.paused!=paused||m.angle!=desk_rotation(d)||now>=m.until){
+    if(m.rows!=rows||m.paused!=paused||m.angle!=desk_cast_rotation(d)||now>=m.until){
         desk_cast_menu_refresh(d,rows,paused,now);return CAST_RETURN;
     }
     d->cast_menu.until=m.until=now+12000;
@@ -80,6 +80,16 @@ int desk_cast_menu_input(Desk *d,const cJSON *event,int rows,int paused){
         m.focus=row<0?0:row;
     }else if(!click)return CAST_RETURN;
     int action=cast_menu_action(&m,m.focus);
+    if(action==CAST_TURN){
+        int old=d->cast_turn;
+        d->cast_turn=(old+1)%5;
+        m.down=0;m.angle=desk_cast_rotation(d);
+        if(!cast_menu_show(d,m)){
+            d->cast_turn=old;
+            desk_cast_menu_close(d);
+        }else d->cast_retry_at=0;
+        return CAST_RETURN;
+    }
     if(action==CAST_VIEW){
 #ifdef DSC_PHONE_VIDEO
         if(!video_cycle_view()&&d->cast_avc)video_wfd_projection(&d->cast_touch.viewport.shown);

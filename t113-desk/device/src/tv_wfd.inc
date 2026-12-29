@@ -22,7 +22,7 @@ static void mirror_end(Desk *d,int code,uint64_t now){
     v->failed=v->error_wfd=0;
     if(code<0){v->error_wfd=code;v->error_until=now+6500;}
     memset(&v->mirror_info,0,sizeof v->mirror_info);
-    desk_cast_menu_close(d);
+    desk_cast_menu_close(d);d->cast_turn=0;
 }
 static int mirror_poll(Desk *d,uint64_t now){
     TV *v=d->tv;WfdLink *w=&v->wfd;
@@ -93,7 +93,7 @@ static int mirror_poll(Desk *d,uint64_t now){
     WfdMediaInfo *i=&v->mirror_info;
     if(d->cast_menu.rows||d->clock_notice_visible||d->display.state!=DESK_DISPLAY_ACTIVE||desk_management_pairing_active())
         wfd_media_contacts(v->mirror,NULL,-1);
-    int angle=desk_rotation(d),rc=wfd_media_poll(v->mirror,angle,now,i);
+    int angle=desk_cast_rotation(d),rc=wfd_media_poll(v->mirror,angle,now,i);
     if(rc<=0){mirror_end(d,rc,now);return 1;}
     if(i->visible&&!v->visual){
         desk_renderer_interrupt(d);

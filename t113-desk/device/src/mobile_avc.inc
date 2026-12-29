@@ -100,7 +100,7 @@ static unsigned avc_present(Desk *d,Client *c,const unsigned char *packet,unsign
             c->media_w=w;c->media_h=h;c->media_refs=fmt.refs;c->lower_pixels=0;
         }
     }
-    video_orientation(desk_rotation(d));
+    video_orientation(desk_cast_rotation(d));
     int recovering=!video_visible();
     int decoded=video_decode(packet,size,c->sequence);
     if(decoded<1){
@@ -119,7 +119,7 @@ static unsigned avc_present(Desk *d,Client *c,const unsigned char *packet,unsign
     d->cast_touch.viewport.source_h=(int)c->media_h;
     if(recovering&&!desk_renderer_phone(d,DESK_PHONE_VISIBLE))return 0;
     if(!d->cast_first_at)d->cast_first_at=desk_millis();
-    d->cast_angle=desk_rotation(d);d->cast_presented++;c->need_idr=c->avc_errors=0;return AVC_SHOWN;
+    d->cast_angle=desk_cast_rotation(d);d->cast_presented++;c->need_idr=c->avc_errors=0;return AVC_SHOWN;
 }
 static void avc_read(Desk *d,Client *c){
     if(!cast_owner(d,c)||!d->cast_avc||!cast_allowed(d)||desk_millis()>=d->cast_deadline)goto failed;

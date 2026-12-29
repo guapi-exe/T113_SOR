@@ -215,6 +215,7 @@ static int place_action_focus(cJSON *scene,const cJSON *target);
 void desk_cast_end(Desk *d){
     int shown=d->cast_sequence!=0;
     if(shown)desk_cast_menu_close(d);
+    d->cast_turn=0;
 #ifdef DSC_PHONE_VIDEO
     if(d->cast_avc){
         /* Reveal the retained RGB frame first. Reallocate the desktop
@@ -730,7 +731,7 @@ int desk_event(Desk *d,const cJSON *event,char *error){
         else if(!strcmp(phase,"down")&&dj_num(event,"x",-1)>=0&&dj_num(event,"x",2)<=1&&dj_num(event,"y",-1)>=0&&dj_num(event,"y",2)<=1)d->orientation_contact=1;
     }
     if(d->cast_sequence){
-        if(desk_cast_menu_input(d,event,d->cast_avc?3:2,0)==CAST_EXIT)desk_cast_end(d);
+        if(desk_cast_menu_input(d,event,d->cast_avc?CAST_PHONE_ROWS:2,0)==CAST_EXIT)desk_cast_end(d);
         return 1;
     }
     if(desk_management_pairing_input(d,event))return 1;
@@ -803,10 +804,10 @@ void desk_tick(Desk *d){
     if(*d->cast_session&&(now>=d->cast_deadline||d->clock_notice_visible||desk_management_pairing_active()||
        (d->cast_sequence&&d->display.state!=DESK_DISPLAY_ACTIVE)))desk_cast_end(d);
     if(d->cast_sequence){
-        desk_cast_menu_refresh(d,d->cast_avc?3:2,0,now);
+        desk_cast_menu_refresh(d,d->cast_avc?CAST_PHONE_ROWS:2,0,now);
         /* An idle sender can keep the stream alive without new picture data.
          * Re-present on a change, without counting a received or decoded frame. */
-        int angle=desk_rotation(d);
+        int angle=desk_cast_rotation(d);
         if(d->cast_angle!=angle&&now>=d->cast_retry_at){
             d->cast_retry_at=now+300;
 #ifdef DSC_PHONE_VIDEO

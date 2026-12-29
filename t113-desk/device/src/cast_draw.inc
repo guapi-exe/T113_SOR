@@ -67,8 +67,11 @@ static void cast_draw_panel(uint16_t *pixels,const Desk *d){
     static const wchar_t *const ratio_zh[]={L"画面比例   ·   自动去黑边",L"画面比例   ·   等比裁切",L"画面比例   ·   拉伸铺满",L"画面比例   ·   原始画面"};
     static const char *const ratio_en[]={"View: Auto fit","View: Crop to fill","View: Stretch","View: Original"};
     unsigned ratio=(unsigned)m.view<4?(unsigned)m.view:0;
-    const wchar_t *zh[]={L"返回画面",m.paused?L"继续播放":L"暂停播放",L"停止播放",L"退出投屏",ratio_zh[ratio]};
-    const char *en[]={"Return",m.paused?"Resume":"Pause","Stop playback","Exit cast",ratio_en[ratio]};
+    static const wchar_t *const turn_zh[]={L"画面方向   ·   跟随屏幕",L"画面方向   ·   90°",L"画面方向   ·   180°",L"画面方向   ·   270°",L"画面方向   ·   0°"};
+    static const char *const turn_en[]={"Rotate: Follow screen","Rotate: 90","Rotate: 180","Rotate: 270","Rotate: 0"};
+    unsigned turn=(unsigned)d->cast_turn<5?(unsigned)d->cast_turn:0;
+    const wchar_t *zh[]={L"返回画面",m.paused?L"继续播放":L"暂停播放",L"停止播放",L"退出投屏",ratio_zh[ratio],turn_zh[turn]};
+    const char *en[]={"Return",m.paused?"Resume":"Pause","Stop playback","Exit cast",ratio_en[ratio],turn_en[turn]};
 #if LV_USE_FREETYPE
     FT_Library lib=NULL;
     if(*d->font_path&&!FT_Init_FreeType(&lib)&&!FT_New_Face(lib,d->font_path,0,&c.face)){

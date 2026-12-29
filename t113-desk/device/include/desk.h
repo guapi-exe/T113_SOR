@@ -126,6 +126,7 @@ typedef struct Desk {
     /* Temporary video grant and optional, physically sourced touch return. */
     DscCastTouch cast_touch;
     DeskCastMenu cast_menu;
+    int cast_turn; /* Session only: follow, 90, 180, 270, 0. */
     char cast_session[65];
     DeskDirect direct;
     struct DeskTV *tv;
@@ -179,6 +180,10 @@ typedef struct Desk {
     int panel_reopen_failed;
     DeskLan lan;
 } Desk;
+/* Keep the desktop policy and gravity samples live underneath a mirror override. */
+static inline int desk_cast_rotation(const Desk *d){
+    return d->cast_turn ? (d->cast_turn % 4) * 90 : desk_rotation(d);
+}
 
 /* This is the age of the last PC sample received over the link, not the PC clock. */
 static inline int desk_pc_phase(const Desk *d,uint64_t now){

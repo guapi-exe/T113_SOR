@@ -146,6 +146,7 @@ static void cast_route(Desk *d,Client *c){
         cJSON_AddNumberToObject(v,"windowWidth",p->w);
         cJSON_AddNumberToObject(v,"windowHeight",p->h);
         cJSON_AddNumberToObject(v,"viewMode",video_phone_view());
+        cJSON_AddBoolToObject(v,"followDisplay",!d->cast_turn);
         cJSON_AddBoolToObject(v,"desktopParked",d->tv_backend!=NULL);
         cJSON_AddNumberToObject(v,"presented",d->cast_presented);
         cJSON_AddNumberToObject(v,"recoveries",d->cast_recoveries);
