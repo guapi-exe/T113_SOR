@@ -1,0 +1,4 @@
+interface:
+  display_name: "DSC · T113-S3 硬件设计"
+  short_description: "对照 DSC V2 的实际板级连接，核查供电、引脚复用和固件适配"
+  default_prompt: "使用 $dsc-t113s3-hardware 核查我这块 DSC V2 的接线、装配差异及对应的固件入口。"

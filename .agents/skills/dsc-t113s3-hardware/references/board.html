@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>DSC · T113-S3 V2 硬件查线</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182521;--mute:#626e6a;--line:#dee5e1;--green:#006c55;--soft:#e2f3ec;--mono:Consolas,ui-monospace,monospace}
+body{margin:0;background:#f3f5f4;color:var(--ink);font:15px/1.5 system-ui,'Microsoft YaHei',sans-serif}
+button,input{color:inherit;font:inherit}button{cursor:pointer;background:transparent;border:0;border-radius:7px;padding:7px 11px}button:hover{background:#eff4f1}button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:3px solid #239e83;outline-offset:2px}
+header{background:white;border-bottom:1px solid var(--line)}.bar,main{width:min(1344px,95%);margin:auto}
+.bar,.group,.cap,.row,.legend,.switch{display:flex;align-items:center;gap:12px}.bar,.cap{justify-content:space-between}.bar{min-height:78px;padding:13px 0;flex-wrap:wrap}.group{flex-wrap:wrap}
+.logo{display:flex;gap:9px;align-items:center;letter-spacing:-1px;font-weight:750;font-size:25px}.logo svg{width:33px;height:33px}
+h1,h2,p{margin:0}h1{font-size:19px;border-left:1px solid var(--line);padding-left:14px}h2{font-size:17px}.model,.note,.muted{color:var(--mute);font-size:13px}.model{font:14px var(--mono)}.switch{gap:3px;background:#eff2f0;padding:4px;border-radius:10px}.switch button{min-width:85px;font-weight:550}.switch [aria-pressed=true]{background:white;box-shadow:0 1px 4px #17372d24;color:var(--green)}
+main{display:grid;grid-template-columns:1.08fr 1fr;align-items:start;gap:22px;padding:24px 0}
+.panel{background:white;border:1px solid var(--line);border-radius:16px;padding:22px;min-width:0}.cap{margin-bottom:16px}.cap .model{font-variant-numeric:tabular-nums}
+#pcb{width:100%;height:auto;display:block;touch-action:manipulation}#pcb [data-ref]{cursor:pointer}#pcb [data-ref]:hover .body{stroke:#ffe4a6;stroke-width:2.5}#pcb text{font-family:var(--mono);font-weight:600;pointer-events:none}
+.legend{margin:14px 0;flex-wrap:wrap;gap:7px 18px;font-size:13px;color:var(--mute)}.key{display:inline-flex;align-items:center;gap:6px}.dot{width:10px;height:10px;display:inline-block;border-radius:50%;background:#f0a934}.dot.b{background:#87948f}.dot.d{background:transparent;border:1px dashed #6d7875}
+.quick{display:flex;flex-wrap:wrap;gap:7px;border-top:1px solid var(--line);padding-top:16px}.quick button,#back,.reset{border:1px solid var(--line);font-size:14px}.quick [aria-pressed=true]{border-color:#86bead;color:var(--green);background:var(--soft)}.note{margin:14px 0 0;line-height:1.7}
+.lookup{display:flex;flex-direction:column;max-height:max(680px,calc(100vh - 130px))}.search{display:flex;gap:10px;align-items:center}.search input{width:100%;min-width:0;background:#f6f8f7;border:1px solid #d0dad5;border-radius:10px;font-size:16px;padding:12px 14px}.reset,#back{flex:none;min-height:45px}#back:disabled{color:#9da5a1;cursor:default}#head{padding:20px 0 17px;overflow-wrap:anywhere}#head h2{font-size:23px;line-height:1.4;margin-bottom:5px}#head h2 b{font-family:var(--mono);margin-right:10px}#head p{color:var(--mute);font-size:14px}#head .warn{color:#915006;margin-top:7px}
+#results{border-top:1px solid var(--line);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;min-height:100px}.row{border-radius:0;padding:12px 5px;gap:10px;width:100%;text-align:left;border-bottom:1px solid #e9eeeb}.row code{min-width:78px;color:var(--green);font:600 15px var(--mono)}.desc{min-width:0;flex:auto;overflow-wrap:anywhere}.desc b,.desc small{display:block}.desc b{font-size:15px}.desc small{font-size:13px;color:var(--mute);margin-top:3px}.state{color:var(--green);font-size:13px;white-space:nowrap}.dim{color:#94600f}.arrow{font-size:21px;color:#73837a}#results p{padding:18px 0}.row:focus-visible{outline-offset:-3px}.row:disabled{cursor:auto}
+@media(max-width:980px){.panel{padding:16px}main{gap:12px;grid-template-columns:1fr 1.1fr}.row code{min-width:62px}.state{font-size:12px}.row{gap:6px}}
+@media(max-width:800px){main{display:flex;flex-direction:column;padding-top:14px}.panel{width:100%}.lookup{order:-1;max-height:none}#results{max-height:46vh;overscroll-behavior:auto}.bar{gap:10px}.switch{width:100%}.switch button{flex:1}.group{gap:10px}.model{font-size:12px}.cap{margin-bottom:12px}.search{gap:6px}.search input{padding:11px 8px}#head h2{font-size:20px}.logo{font-size:22px}.row code{font-size:14px}.row{padding:12px 3px}.desc b{font-size:14px}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+ <div class="group"><span class="logo"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#103c33"/><path fill="none" stroke="white" stroke-width="4" d="M10 21V10h8a8 8 0 010 16h-2"/><path d="M8 24h6l-2 4H8z" fill="#6ae4b7"/></svg>DSC</span><h1>硬件查线</h1><span class="model">T113-S3 / V2</span></div>
+ <div class="switch" aria-label="选择装配" role="group"><button data-fit="battery" aria-pressed="true">电池版</button><button data-fit="direct" aria-pressed="false">直供版</button></div>
+</div></header>
+<main>
+ <section class="panel"><div class="cap"><h2>元件面</h2><span class="model">75 × 60 mm</span></div>
+ <svg id="pcb" viewBox="0 0 750 600" role="group" aria-label="主板顶视定位图。可按位号搜索图中所有器件。"></svg>
+ <div class="legend"><span class="key"><i class="dot"></i>当前匹配</span><span class="key"><i class="dot b"></i>已列入装配</span><span class="key"><i class="dot d"></i>此版不装</span></div>
+ <div id="quick" class="quick"></div>
+ <p class="note">左上为原点，向右、向下为正。标记位于封装原点，外框仅作示意。脚号以板上标识和原理图为准。</p></section>
+ <section class="panel lookup"><div class="cap"><h2>引脚与网络</h2><span id="stats" class="muted"></span></div>
+ <div class="search"><button id="back" disabled>‹ 返回</button><input id="q" aria-label="搜索位号、信号或芯片" type="search" autocomplete="off" spellcheck="false" placeholder="位号、引脚或网络，如 PE8"><button class="reset" id="reset">重置</button></div>
+ <div id="head" aria-live="polite"></div><div id="results" tabindex="0" aria-label="查询结果"></div>
+ <p class="note" id="hint"></p></section>
+</main>
+<script src="v2.js"></script>
+<script>
+'use strict';
+const {parts,soc}=DSC_BOARD, refs=Object.keys(parts), nets=new Map(), aliases=new Map();
+const byId=id=>document.getElementById(id), input=byId('q'), head=byId('head'), results=byId('results');
+const svg=byId('pcb'), undo=[], upper=s=>s.trim().toUpperCase();
+let variant='battery', current='FPC5';
+const pins = Object.fromEntries(refs.map(r=>[r,{...parts[r].pins,...parts[r].pcbPads}]));
+for(const ref of refs) for(const [pin,line] of Object.entries(pins[ref])){
+  if(line){if(!nets.has(line)) nets.set(line,[]); nets.get(line).push({ref,pin});}
+  if(ref==='U2') aliases.set(soc[pin-1],pin);
+}
+function el(tag,parent,text='',cls=''){
+  const node=document.createElement(tag);node.textContent=text;if(cls) node.className=cls;
+  parent.append(node);return node;
+}
+function mark(tag,parent,attrs,text=''){
+  const item=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs))item.setAttribute(k,v);
+  item.textContent=text;parent.append(item);return item;
+}
+function fit(ref){const f=parts[ref].fit;return f==='both'||f===variant||f==='pcb';}
+function status(ref){return parts[ref].fit==='pcb'?'板上结构':fit(ref)?'装配':'不装';}
+function label(ref){let p=parts[ref];return p.role||p.value;}
+const boxes={DATA:[68,74],POWER:[68,74],U2:[168,168],U11:[117,108],U6:[89,93],
+ USB1:[130,104],CARD1:[140,120],FPC5:[66,64],U24:[57,192],U21:[76,76],U4:[76,51],
+ CN1:[68,42],CN2:[68,42],CN3:[68,42],U15:[56,55],U18:[72,48],U3:[86,58],U5:[43,39],
+ U73:[58,59],U74:[55,43],U76:[43,26],U72:[45,44],U1:[54,49],U64:[51,46],U65:[51,46],
+ U25:[42,27],X3:[35,26],X1:[35,26],X2:[35,26],SW1:[54,28],RF1:[36,32]};
+function mapView(selected){
+  svg.replaceChildren();
+  mark('rect',svg,{x:1,y:1,width:748,height:598,rx:13,fill:'#113e36'});
+  for(let x=50;x<750;x+=50) for(let y=50;y<600;y+=50)
+    mark('circle',svg,{cx:x,cy:y,r:1.3,fill:'#316356'});
+  const rank=r=>(selected.has(r)?10:0)+(boxes[r]?2:0);
+  for(const ref of refs.slice().sort((a,b)=>rank(a)-rank(b))){
+    const p=parts[ref], x=p.x*10, y=p.y*10, found=selected.has(ref), installed=fit(ref);
+    const g=mark('g',svg,{transform:'translate('+x+' '+y+')','data-ref':ref});
+    mark('title',g,{},ref+' · '+label(ref)+' · '+status(ref));
+    const stroke=found?'#ffd67c':installed?'#85aea3':'#8bada4';
+    const fill=found?'#ffd078':installed?'#102e2a':'#20463f';
+    const attrs={class:'body',stroke,'stroke-width':found?2:1.35,'stroke-dasharray':installed?'none':'4 3',fill};
+    if(/^M[1-4]$/.test(ref)){
+      mark('circle',g,{...attrs,r:13,fill:'#f6f7f6','stroke-width':4});
+    }else if(boxes[ref]){
+      const [w,h]=boxes[ref];
+      mark('rect',g,{...attrs,x:-w/2,y:-h/2,width:w,height:h,rx:5});
+      const color=found?'#442903':installed?'#eef8f3':'#a6c1ba';
+      mark('text',g,{x:0,y:ref==='U2'?-2:5,'text-anchor':'middle','font-size':ref==='U2'?21:15,fill:color},ref);
+      if(ref==='U2') mark('text',g,{x:0,y:22,'font-size':16,fill:found?color:'#8bd7bf','text-anchor':'middle'},'T113-S3');
+    }else{
+      mark('circle',g,{...attrs,r:found?6.5:3.5,fill:found?'#ffbc54':installed?'#89a89e':'none','stroke-dasharray':installed?'none':'2 2'});
+    }
+    g.addEventListener('click',()=>{openItem(ref);});
+  }
+  if(selected.size===1){
+    const [name]=selected,p=parts[name];
+    if(!boxes[name]){
+      const x=p.x*10,y=p.y*10,dx=x>600?-1:1,dy=y<55?1:-1;
+      const group=mark('g',svg,{'pointer-events':'none'});
+      mark('path',group,{d:'M'+x+' '+y+'l'+dx*23+' '+dy*32,stroke:'#ffd078','stroke-width':2});
+      mark('rect',group,{x:x+dx*47-31,y:y+dy*32-14,width:62,height:28,rx:5,fill:'#ffd078'});
+      mark('text',group,{x:x+dx*47,y:y+dy*32+5,fill:'#442903','text-anchor':'middle','font-size':16},name);
+    }
+  }
+}
+function row(id,title,sub,tag,dim,query){
+  const button=el('button',results,'','row');el('code',button,id);
+  const desc=el('span',button,'','desc');el('b',desc,title); if(sub)el('small',desc,sub);
+  el('span',button,tag,'state'+(dim?' dim':''));
+  if(query){el('span',button,'›','arrow');button.onclick=()=>openItem(query);}else button.disabled=true;
+}
+function openItem(query){
+  const typed=upper(input.value);
+  if(typed!==current && typed!==query){undo.push(current);current=typed;}
+  if(query!==current)undo.push(current);
+  if(undo.length>60)undo.splice(0,undo.length-60);
+  current=query;input.value=query;render();
+  if(matchMedia('(max-width:800px)').matches && input.getBoundingClientRect().top < 0)
+    input.scrollIntoView({block:'start'});
+}
+function render(){
+  const q=upper(input.value), selected=new Set();
+  results.replaceChildren();results.scrollTop=0;head.replaceChildren();
+  byId('back').disabled=!undo.length && current===input.value;
+  for(const b of document.querySelectorAll('[data-fit]'))b.setAttribute('aria-pressed',String(b.dataset.fit===variant));
+  for(const b of byId('quick').children)b.setAttribute('aria-pressed',String(b.dataset.q===q));
+  byId('stats').textContent=refs.length+' 个位号 · '+refs.filter(r=>fit(r)&&parts[r].fit!=='pcb').length+' 件装配';
+  const title=el('h2',head);
+  let hint='点网络看同网端点，点端点查看器件的全部引脚。', part=parts[q];
+  const [ref,queryPin,...rest]=q.split('.');
+  const pin=parts[ref]&&queryPin&&Object.keys(pins[ref]).find(n=>upper(n)===queryPin);
+  const alias=aliases.get(q), exact=parts[ref]&&pin&&!rest.length?pins[ref][pin]:undefined;
+  const net=alias?parts.U2.pins[alias]:exact!==undefined?exact:[...nets.keys()].find(n=>upper(n)===q);
+  if(part){
+    selected.add(q);el('b',title,q);title.append(label(q));
+    const pos='X '+part.x.toFixed(2)+' · Y '+part.y.toFixed(2)+' mm';
+    el('p',head,(part.role?part.value+' · ':'')+pos+' · '+status(q));
+    if(!fit(q)) el('p',head,'当前装配不装此件，以下仅为 PCB 焊盘。','warn');
+    for(const [n,line] of Object.entries(pins[q])){
+      const peers=line?nets.get(line).filter(e=>e.ref!==q||e.pin!==n):[];
+      const show=peers.slice(0,4).map(e=>e.ref+'.'+e.pin+(e.ref==='U2'?' '+soc[e.pin-1]:'')).join(' · ');
+      row(q+'.'+n,(q==='U2'?soc[n-1]+'  /  ':part.pcbPads?.[n]?'PCB 专用焊盘 / ':'')+(line||'未连'),show+(peers.length>4?' …':''),line?peers.length+' 对端':'',false,line);
+    }
+  }else if(net===''){
+    selected.add(alias?'U2':ref);title.textContent=q;el('p',head,'此引脚未接网络。');
+    const who=alias?'U2':ref;row(who,label(who),'查看全部引脚',status(who),!fit(who),who);
+  }else if(net){
+    const ends=nets.get(net);title.textContent=net;
+    el('p',head,(q!==upper(net)?q+' · ':'')+ends.length+' 个同网端点（含留空焊盘）');
+    for(const e of ends){
+      const p=parts[e.ref];selected.add(e.ref);
+      const line=e.ref==='U2'?soc[e.pin-1]+' · '+p.value:label(e.ref);
+      row(e.ref+'.'+e.pin,line,p.pcbPads?.[e.pin]?'PCB 专用焊盘':p.role&&e.ref!=='U2'?p.value:'',status(e.ref),!fit(e.ref),e.ref);
+    }
+    hint='仅显示同一条网络。经过电阻、电容或开关时，请点开相应器件继续查另一端。';
+  }else{
+    const found=refs.filter(r=>[r,parts[r].value,label(r)].some(x=>upper(x).includes(q)));
+    const lines=q?[...nets.keys()].filter(n=>upper(n).includes(q)):[];
+    const names=q?[...aliases.keys()].filter(n=>n.includes(q)&&!lines.includes(n)):[];
+    title.textContent=q?'查询结果 · '+(found.length+lines.length+names.length):'全部器件';
+    for(const r of found){if(q)selected.add(r);row(r,label(r),parts[r].role?parts[r].value:'',status(r),!fit(r),r);}
+    for(const n of lines)row('网络',n,'',nets.get(n).length+' 端点',false,n);
+    for(const n of names)row('U2.'+aliases.get(n),n,'','管脚',false,n);
+    if(!results.children.length)el('p',results,'没有匹配。试试 U2.39、PE8、触控或 LT8911。');
+  }
+  byId('hint').textContent=hint;mapView(selected);
+}
+for(const [query,name] of [['FPC5','触摸'],['PE8','背光'],['U21','屏桥'],['U3','电池'],['U73','充电'],['DATA','USB'],['U4','存储'],['U18','功放'],['U11','无线']]){
+  const button=el('button',byId('quick'),name);button.dataset.q=query;button.onclick=()=>openItem(query);
+}
+for(const b of document.querySelectorAll('[data-fit]'))b.onclick=()=>{variant=b.dataset.fit;render();};
+input.addEventListener('input',render);
+input.addEventListener('focus',()=>input.select());
+input.addEventListener('keydown',event=>{
+  if(event.isComposing)return;
+  if(event.key==='Enter')openItem(upper(input.value));
+  if(event.key==='Escape'){event.preventDefault();input.value=current;render();}
+});
+byId('back').onclick=()=>{if(input.value===current&&undo.length)current=undo.pop();input.value=current;render();};
+byId('reset').onclick=()=>{undo.length=0;current='FPC5';input.value=current;render();};
+input.value=current;render();
+</script>
+</body>
+</html>

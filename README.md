@@ -4,6 +4,18 @@ DSC 实体屏的板端工程。当前设备版本为 `0.9.2-preview.1`，面板�
 
 板端验证见[验收与复测](t113-desk/docs/ACCEPTANCE.md)。手机系统投屏见[Miracast](t113-desk/docs/MIRACAST.md)；配套软件在 [DSC](https://github.com/guapi-exe/DSC)。本仓库的源文件与可直接烧录的工厂镜像分开管理。
 
+## V2 硬件设计与查线
+
+[接口与接线](.agents/skills/dsc-t113s3-hardware/references/wiring.md) · [直供 / 充电装配和测点](.agents/skills/dsc-t113s3-hardware/references/power.md) · [实机诊断](.agents/skills/dsc-t113s3-hardware/references/bringup.md) · [硬件设计 Skill](.agents/skills/dsc-t113s3-hardware/SKILL.md)
+
+下载源码后用浏览器打开 [board.html](.agents/skills/dsc-t113s3-hardware/references/board.html)，保留旁边的 `v2.js`。选择电池版或直供版，输入 `FPC5`、`U2.39`、`PE8` 或网络名，点开同网器件即可继续查线。图上显示封装位置，焊接时按实物 1 脚标记对照。电池版也可装 128 MiB NAND，打包前先核对 U4 和分区。
+
+在本仓库使用 Codex 时，可输入「使用 `$dsc-t113s3-hardware` 核对 GT928 接线和背光使能」。也可直接在仓库根目录运行：
+
+```sh
+python .agents/skills/dsc-t113s3-hardware/scripts/board.py --variant battery PE8 FPC5.3
+```
+
 ## 源码入口
 
 | 目录 | 内容 |
