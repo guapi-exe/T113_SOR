@@ -9,7 +9,7 @@
 typedef struct {
     uint8_t r[26];
     unsigned writes, rises, adc, wd, stuck, brownout, fail_at, reads;
-    int no_ack,drop_ichg,deny_input,settle_ts;
+    int no_ack,drop_ichg,deny_input,settle_ts,glitch_vbat;
 } Chip;
 static Chip connected(void)
 {
@@ -24,6 +24,7 @@ static int rd(void *ctx,unsigned reg,uint8_t *v)
     if (z->no_ack || ++z->reads==z->fail_at) return 0;
     *v=z->r[reg];
     if (reg==0x15 && z->settle_ts) { *v=(uint8_t)z->settle_ts; z->settle_ts=0; }
+    if (reg==0x13 && z->glitch_vbat) { *v=(uint8_t)z->glitch_vbat; z->glitch_vbat=0; }
     if (reg==8 && z->brownout && z->adc) *v=0;
     return 1;
 }
@@ -228,6 +229,35 @@ static void check_socket(BatLimits ok)
     CHECK(!strcmp(cJSON_GetObjectItem(j,"cellState")->valuestring,"unknown"));
     CHECK(!cJSON_GetObjectItem(j,"batteryPercent") && cJSON_GetObjectItem(j,"brightnessCap")->valueint==8);
     cJSON_Delete(j);
+    /* Isolated VBAT pulse with no pack: no false temperature alert, even for
+     * one published frame. The next ordinary poll needs only one conversion. */
+    unsigned start=z.adc;
+    z.glitch_vbat=1;
+    bat_poll(&ctrl,&ok,&bus,50020,&s);
+    bat_observe(&s,&guard,50020,0,1,0,1,100,100);
+    CHECK(z.adc==start+3 && s.fresh && s.cell_state==DESK_CELL_ABSENT);
+    CHECK(s.guard.brightness_cap==100 && !s.guard.unsafe && !z.rises && !z.wd);
+    bat_poll(&ctrl,&ok,&bus,50080,&s);
+    CHECK(z.adc==start+4 && s.fresh && s.cell_state==DESK_CELL_ABSENT);
+    /* The same edge with persistent voltage is a pack with a bad or cold
+     * probe. Thermal regulation and a failed retry cannot be filtered out. */
+    for (int k=0;k<3;k++) {
+        Chip edge=z; BatControl local=ctrl; BatGuard local_guard=guard;
+        BatBus pins={&edge,rd,wr,pause_mock};
+        edge.r[0x13]=0x99;
+        if (k==1) edge.r[8]|=2;
+        if (k==2) {
+            Chip count=z; BatControl prior=ctrl;
+            simulate(&count,&prior,ok,51,51);
+            edge.fail_at=count.reads+1;
+        }
+        bat_poll(&local,&ok,&pins,51000,&s);
+        bat_observe(&s,&local_guard,51000,0,1,0,1,100,100);
+        CHECK(s.guard.unsafe && s.guard.brightness_cap==8 && !edge.rises && !edge.wd);
+        CHECK(!strcmp(s.guard.limit_reason,k==0?"cold":k==1?"hot":"sensor-fault"));
+        CHECK(k==2 ? !s.fresh : s.cell_state==DESK_CELL_PRESENT);
+        CHECK(edge.adc==z.adc+(k==0?2:1));
+    }
     /* Lose one sample from a previously confirmed empty socket. The worker
      * requests another reading after 50 ms. Neither the NACK nor the first
      * unconfirmed conversion should impose a prolonged thermal lockout. */
@@ -255,10 +285,25 @@ static void check_socket(BatLimits ok)
     bat_observe(&s,&guard,56000,0,1,0,1,100,100);
     CHECK(s.guard.unsafe && s.cell_state==DESK_CELL_PRESENT && !s.temp_verified);
     CHECK(!z.wd && !z.rises);
+    /* A single non-zero VBAT with the open TS reading above can latch COLD.
+     * Once the socket is requalified, the direct supply has no cold cell. */
+    z.r[0x13]=0;
+    s=simulate(&z,&ctrl,ok,57,57);
+    bat_observe(&s,&guard,57000,0,1,0,1,100,8);
+    CHECK(!s.fresh && s.guard.brightness_cap==8);
+    s=simulate(&z,&ctrl,ok,58,58);
+    bat_observe(&s,&guard,58000,0,1,0,1,100,8);
+    CHECK(s.cell_state==DESK_CELL_ABSENT && s.guard.brightness_cap==100 && !s.guard.unsafe);
+    CHECK(s.guard.derate && !strcmp(s.guard.limit_reason,"none"));
+    CHECK(bat_view(&s,0).state==DESK_BATTERY_EXTERNAL);
+    j=bat_snapshot(&s,0);
+    CHECK(!cJSON_GetObjectItem(j,"ntcStatus") && !cJSON_GetObjectItem(j,"batteryPercent"));
+    CHECK(!cJSON_IsTrue(cJSON_GetObjectItem(j,"safetyAlert")) && cJSON_GetObjectItem(j,"fault")->valueint==5);
+    cJSON_Delete(j);
     /* A newly attached pack must not inherit the prior empty state. */
     z=connected();
-    s=simulate(&z,&ctrl,ok,57,57);
-    bat_observe(&s,&guard,57000,0,0,0,1,100,8);
+    s=simulate(&z,&ctrl,ok,59,59);
+    bat_observe(&s,&guard,59000,0,0,0,1,100,8);
     CHECK(s.cell_state==DESK_CELL_PRESENT && s.guard.percent>=0);
     CHECK(s.guard.unsafe && s.guard.brightness_cap==8); /* previous cold lockout survives */
 }

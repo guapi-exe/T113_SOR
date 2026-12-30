@@ -30,11 +30,17 @@ typedef struct {
 } BatGuardResult;
 
 typedef struct {
+    uint64_t since;
+    const char *reason;
+} BatGuardHold;
+
+typedef struct {
     uint64_t last_ms, soc_ms, full_ms;
     int started, source;
     int low, warm;
     int filtered_mv, percent, terminating;
-    struct { uint64_t since; const char *reason; } hold[3];
+    /* A missing pack cannot lift a rail or charger protection window. */
+    BatGuardHold hold[3], cell_hold[3];
 } BatGuard;
 
 /* Call from the sampling worker at ~1 s intervals with monotonic milliseconds.

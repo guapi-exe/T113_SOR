@@ -72,19 +72,19 @@ static int low_state(int previous, int mv)
  * A charger die in thermal regulation is not a measured cell temperature. */
 static int heat_state(int previous, const BatGuardInput *in)
 {
-    int t=in->temperature_dc, verified=in->temp_verified;
+    int t=in->temperature_dc, verified=!in->no_cell && in->temp_verified;
     if (in->ntc<0 || in->ntc>=BAT_GUARD_NTC_INVALID ||
         (verified && (t < -500 || t > 1250))) return BAT_GUARD_NTC_INVALID;
     if (in->thermal || in->ntc==BAT_GUARD_NTC_HOT ||
         (verified && (t>=450 || (previous==BAT_GUARD_NTC_HOT && t>420))))
         return BAT_GUARD_NTC_HOT;
-    if (in->ntc==BAT_GUARD_NTC_COLD ||
+    if ((!in->no_cell && in->ntc==BAT_GUARD_NTC_COLD) ||
         (verified && (t<=0 || (previous==BAT_GUARD_NTC_COLD && t<30))))
         return BAT_GUARD_NTC_COLD;
     if (in->ntc==BAT_GUARD_NTC_WARM ||
         (verified && (t>=400 || (previous==BAT_GUARD_NTC_WARM && t>380))))
         return BAT_GUARD_NTC_WARM;
-    if (in->ntc==BAT_GUARD_NTC_COOL ||
+    if ((!in->no_cell && in->ntc==BAT_GUARD_NTC_COOL) ||
         (verified && (t<=100 || (previous==BAT_GUARD_NTC_COOL && t<120))))
         return BAT_GUARD_NTC_COOL;
     return BAT_GUARD_NTC_NORMAL;
@@ -94,10 +94,9 @@ static int heat_state(int previous, const BatGuardInput *in)
  * thermal lockout must still get its full hold, without extending a cleared
  * sensor fault forever just because the battery is also low. */
 enum { REDUCED, URGENT, UNSAFE };
-static void protect(BatGuard *g, uint64_t now, int level, const char *reason)
+static void protect(BatGuardHold *holds, uint64_t now, int level, const char *reason)
 {
-    g->hold[level].since=now;
-    g->hold[level].reason=reason;
+    holds[level]=(BatGuardHold){now,reason};
 }
 
 BatGuardResult bat_guard_update(BatGuard *g, uint64_t now, const BatGuardInput *in)
@@ -119,8 +118,9 @@ BatGuardResult bat_guard_update(BatGuard *g, uint64_t now, const BatGuardInput *
     g->source=source;
     g->last_ms=now;
     for (int level=REDUCED;level<=UNSAFE;level++) {
-        if (now-g->hold[level].since>=(level==UNSAFE?30000u:15000u))
-            g->hold[level].reason=0;
+        uint64_t duration=level==UNSAFE?30000u:15000u;
+        if (now-g->hold[level].since>=duration) g->hold[level].reason=0;
+        if (now-g->cell_hold[level].since>=duration) g->cell_hold[level].reason=0;
     }
     /* A missing conversion invalidates this result immediately. Do not latch
      * an unplug transient as a 30-second thermal fault. Real fault windows
@@ -135,18 +135,19 @@ BatGuardResult bat_guard_update(BatGuard *g, uint64_t now, const BatGuardInput *
     g->low=absent?0:low_state(g->low,in->vbat_mv);
     g->warm=heat_state(g->warm,in);
     if (g->warm==BAT_GUARD_NTC_INVALID || (powered && in->vbus_mv<=0))
-        protect(g,now,UNSAFE,"sensor-fault");
-    else if (g->warm==BAT_GUARD_NTC_COLD || g->warm==BAT_GUARD_NTC_HOT)
-        protect(g,now,UNSAFE,g->warm==BAT_GUARD_NTC_HOT?"hot":"cold");
+        protect(g->hold,now,UNSAFE,"sensor-fault");
+    else if (g->warm==BAT_GUARD_NTC_HOT) protect(g->hold,now,UNSAFE,"hot");
     else if (in->fault || (!absent && in->vbat_mv>4250) || (powered && in->vbus_mv>5250))
-        protect(g,now,UNSAFE,"charger-fault");
+        protect(g->hold,now,UNSAFE,"charger-fault");
     /* A change of load, normal battery discharge, or hitting the allowed
      * charging current is not evidence that the selected rail has failed. */
     if (in->rail_drop || (powered && (in->vdpm || in->vbus_mv<4800)))
-        protect(g,now,URGENT,"sag");
-    else if (source==BATTERY && g->low==2) protect(g,now,URGENT,"critical-battery");
-    if (g->warm) protect(g,now,REDUCED,g->warm==BAT_GUARD_NTC_WARM?"warm":"cold");
-    else if (source==BATTERY && g->low) protect(g,now,REDUCED,"low-battery");
+        protect(g->hold,now,URGENT,"sag");
+    if (g->warm==BAT_GUARD_NTC_WARM) protect(g->hold,now,REDUCED,"warm");
+    if (source==BATTERY && g->low==2) protect(g->cell_hold,now,URGENT,"critical-battery");
+    if (g->warm==BAT_GUARD_NTC_COLD) protect(g->cell_hold,now,UNSAFE,"cold");
+    if (g->warm==BAT_GUARD_NTC_COOL) protect(g->cell_hold,now,REDUCED,"cold");
+    else if (source==BATTERY && g->low) protect(g->cell_hold,now,REDUCED,"low-battery");
 
     /* The source is a fixed slider ceiling. No gradual increase at boot,
      * high-water mark, brightness feedback or learned per-cable ceiling. */
@@ -154,14 +155,19 @@ BatGuardResult bat_guard_update(BatGuard *g, uint64_t now, const BatGuardInput *
     const char *reason=!known?"unknown":source==DATA?"data-only":source==BATTERY?"battery-only":"none";
     int held=0;
     for (int level=REDUCED;level<=UNSAFE;level++) {
-        if (!g->hold[level].reason) continue;
+        /* A confirmed open socket also reports COLD. Ignore only pack-bound
+         * holds during absence; a quick reinsert still observes their timers.
+         * Prefer independent supply faults when both were sampled together. */
+        const BatGuardHold *active=&g->hold[level], *cell=&g->cell_hold[level];
+        if (!absent && cell->reason && (!active->reason || cell->since>active->since)) active=cell;
+        if (!active->reason) continue;
         held=1;
         int ceiling=level==REDUCED ? 20 : SAFE_CAP;
-        if (ceiling<=target) { target=ceiling; reason=g->hold[level].reason; }
+        if (ceiling<=target) { target=ceiling; reason=active->reason; }
     }
     out.brightness_cap=target;
     out.limit_reason=reason;
-    out.unsafe=g->hold[UNSAFE].reason!=0;
+    out.unsafe=g->hold[UNSAFE].reason || (!absent && g->cell_hold[UNSAFE].reason);
     out.derate=!known || held || absent || g->low;
     if (!absent && in->vbat_mv<=4250) out.percent=estimate(g,now,in,powered,out.unsafe);
     else g->terminating=0;

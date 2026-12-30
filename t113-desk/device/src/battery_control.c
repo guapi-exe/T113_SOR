@@ -77,6 +77,20 @@ int bat_release(BatControl *c,BatBus *b)
     return 1;
 }
 
+static int open_socket_signals(const BatSample *s)
+{
+    const uint8_t *r=s->reg;
+    return s->power && s->phase==0 && !r[IBAT] && r[TS]==0x7f &&
+        (r[FAULT]&7)==5 && r[VSYS]>=90 && r[VSYS]<=210;
+}
+
+static int quiet_socket(const BatSample *s)
+{
+    return open_socket_signals(s) && s->reg[FAULT]==5 && (s->history==5 || !s->history) &&
+        !(s->reg[STATUS]&2) && !(s->reg[DPM]&0x44) && s->vbus_mv>=4800 &&
+        s->vbus_mv<=5250 && s->vbat_mv<=4250;
+}
+
 static int acquire(BatBus *b,BatSample *s)
 {
     uint8_t *r=s->reg, end, ctl;
@@ -101,8 +115,7 @@ static int acquire(BatBus *b,BatSample *s)
     /* V2 open socket signature captured on POWER. A TS fault or a low
      * battery reading alone must never be treated as a missing pack.
      * Require a live SYS rail and qualify on a second complete sample. */
-    if (s->power && s->phase==0 && !r[VBAT] && !r[IBAT] && r[TS]==0x7f &&
-        (r[FAULT]&7)==5 && r[VSYS]>=90 && r[VSYS]<=210) {
+    if (!r[VBAT] && open_socket_signals(s)) {
         s->cell_state=DESK_CELL_ABSENT;
     } else {
         if (!r[VBAT] || r[VBAT]>232) return 0;
@@ -186,6 +199,26 @@ void bat_poll(BatControl *c,const BatLimits *l,BatBus *b,uint64_t now,BatSample 
     }
     s->present=1;
     if (!acquire(b,s)) { backoff(c,b,s,"unstable-sample"); return; }
+    /* A previously empty VBAT node can give a single nonzero conversion.
+     * Resolve it here, before publishing a false pack or dimming the backlight.
+     * Two NEW complete, clean empty readings are required. A persistent VBAT
+     * or any independent fault still goes through the normal protection path. */
+    if (previous_empty==2 && s->cell_state==DESK_CELL_PRESENT && quiet_socket(s)) {
+        previous_empty=0;
+        for (int i=0;i<2;i++) {
+            BatSample retry={.present=1};
+            b->delay_ms(20);
+            if (!acquire(b,&retry)) {
+                *s=retry;
+                backoff(c,b,s,"unstable-sample");
+                return;
+            }
+            *s=retry;
+            if (s->cell_state!=DESK_CELL_ABSENT || !quiet_socket(s)) break;
+            previous_empty++;
+        }
+        c->inhibit_ramp=1;
+    }
     /* After POWER is unplugged REGN runs only during a conversion. Give a
      * saturated TS channel one more one-shot before latching a thermal fault.
      * Never discard a latched/live fault, VBUS transition or damaged sample. */

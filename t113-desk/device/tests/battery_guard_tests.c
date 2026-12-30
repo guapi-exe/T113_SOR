@@ -250,8 +250,45 @@ static void test_recovery_overlap(void)
     CHECK(sample(&f).brightness_cap==70);
 }
 
+static void test_empty_socket_recovery(void)
+{
+    Fixture f=setup(BATTERY);
+    f.sample.vbat_mv=3300;
+    CHECK(WHY(sample(&f),"critical-battery"));
+    f.sample.source=POWER; f.sample.vbus_mv=5000;
+    f.sample.ntc=BAT_GUARD_NTC_COLD;
+    CHECK(WHY(sample(&f),"cold"));
+    f.sample.no_cell=1; f.sample.vbat_mv=0;
+    BatGuardResult r=sample(&f);
+    CHECK(r.brightness_cap==100 && !r.unsafe && r.derate && r.percent<0 && WHY(r,"none"));
+    f.sample.source=DATA; f.sample.vbus_mv=-1;
+    CHECK(WHY(sample(&f),"data-only"));
+    f.sample.source=BOTH; f.sample.vbus_mv=5000;
+    f.sample.temp_verified=1; f.sample.temperature_dc=-20;
+    CHECK(WHY(sample(&f),"none"));
+    f.sample.no_cell=0; f.sample.vbat_mv=3900;
+    f.sample.ntc=BAT_GUARD_NTC_NORMAL; f.sample.temperature_dc=230;
+    CHECK(WHY(sample(&f),"cold"));
+
+    /* A later pack fault must not erase a prior chip or rail fault. */
+    for (int which=0;which<3;which++) {
+        f=setup(POWER);
+        f.sample.thermal=which==0; f.sample.fault=which==1; f.sample.rail_drop=which==2;
+        CHECK(sample(&f).brightness_cap==8);
+        f.sample.thermal=f.sample.fault=f.sample.rail_drop=0;
+        f.sample.ntc=BAT_GUARD_NTC_COLD;
+        CHECK(WHY(sample(&f),"cold"));
+        f.sample.no_cell=1; f.sample.vbat_mv=0;
+        r=sample(&f);
+        CHECK(r.brightness_cap==8 && WHY(r,which==0?"hot":which==1?"charger-fault":"sag"));
+        CHECK(run(&f,which==2?12:27).brightness_cap==8);
+        CHECK(sample(&f).brightness_cap==100);
+    }
+}
+
 int main(void)
 {
+    test_empty_socket_recovery();
     test_sources();
     test_droop();
     test_cell();
