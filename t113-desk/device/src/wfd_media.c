@@ -98,6 +98,14 @@ static void wfd_reset_rtp(WfdMedia *w){
     w->buffered=0;w->locked=0;wfd_discontinuity(w);
 }
 #include "wfd_media_rtsp.inc"
+/* Only a parsed remote stop can turn a missing final acknowledgement into
+ * normal completion. Do not mask a transport failure on a live stream. */
+static int wfd_stop_result(WfdMedia *w,int rc){
+    if(!w->ended&&w->pending!=R_TEARDOWN)return rc;
+    if(w->ended||rc==WFD_IO||rc==WFD_TIMEOUT||w->now-w->requested>=800){w->ended=1;return 0;}
+    return rc;
+}
+
 #ifdef WFD_LIVE
 static void wfd_input_flush(WfdMedia *w);
 #endif
@@ -272,7 +280,6 @@ static int wfd_control(WfdMedia *w){
     if(w->ended)return 0;
     if(w->pending&&w->now-w->requested>=(w->pending==R_IDR?800u:7000u)){
         if(w->pending==R_IDR)w->pending=R_NONE;
-        else if(w->pending==R_TEARDOWN){w->ended=1;return 0;}
         else return WFD_TIMEOUT;
     }
     if(!w->state.paused&&!w->state.visible&&w->now-w->since>=14000)return WFD_TIMEOUT;
@@ -286,6 +293,7 @@ void wfd_media_watch(WfdMedia *w,fd_set *reads,fd_set *writes,int *max){
         if(w->connecting||w->queued)FD_SET(w->tcp,writes);
         if(w->tcp>*max)*max=w->tcp;
     }
+    if(w->pending==R_TEARDOWN)return;
     if(w->input.fd>=0){
         FD_SET(w->input.fd,reads);
         if(w->input.connecting||w->input.used)FD_SET(w->input.fd,writes);
@@ -301,7 +309,8 @@ static int wfd_step(WfdMedia *w,unsigned angle){
     if(!w->state.connected){
         int rc=wfd_connect(w);if(rc<=0)return rc?rc:1;
     }
-    int rc=wfd_control(w);if(rc!=1)return rc;
+    int rc=wfd_stop_result(w,wfd_control(w));
+    if(rc!=1||w->pending==R_TEARDOWN)return rc;
     wfd_input_tick(w);
     if(angle!=w->angle){
         wfd_input_release(w);wfd_input_flush(w);

@@ -33,4 +33,9 @@
 | connecting / address | 正在建组或分配网络地址。若反复失败，检查是否有冲突的直连网段及并发限制。 |
 | stream | 查看 playing、visible、decodedFrames 和音频输出状态。miracastLost 是累计值，按同一会话两次读数的差判断新增丢包。 |
 
+手机按「停止投屏」后，屏幕会留在接收页，等待下一次连接。手机先拆直连组、先结束 RTSP 或先释放地址都会走同一条清理路径；再次连接仍需本次确认。若已明确收到结束请求，最多等待 800 毫秒接收最后的 RTSP 确认。
+
+- `miracastRecovering=true`：正在收尾，旧直连组释放后自动重新广播。首次等待 240 毫秒，再按 250、500、1000 毫秒间隔复查。驱动维护期间暂停复查。
+- `miracastRetryStage`：`settling` 是正常收尾；`control`、`wifi-display`、`read-slot` 检查无线控制服务；`owner`、`occupied`、`group` 表示所有权或直连组占用；`route` 是网段冲突；`configure`、`publish`、`listen` 是配置或广播未完成。恢复监听后字段清空。
+
 主程序与副屏接收器需配套更新。发现和建组逻辑在 `device/src/wfd_link.inc`，媒体协商和解复用在 `device/src/wfd_media*`，界面与资源交接在 `device/src/tv_wfd.inc` 和 `device/src/home.c`。退出时只清理本会话持有的广播和临时组；保留原有 WLAN 连接。调试记录不需要包含手机地址、热点凭据或完整站点列表。

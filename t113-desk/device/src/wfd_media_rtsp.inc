@@ -110,6 +110,15 @@ static int wfd_set(WfdMedia *w,unsigned seq,char *body){
         }else if(!strcasecmp(key,"wfd_uibc_capability"))cap=cap?"":v;
         else if(!strcasecmp(key,"wfd_uibc_setting"))setting=setting<0&&!strcasecmp(v,"enable");
     }
+    /* A phone can cancel while SETUP is still pending, or repeat M5 if our
+     * response was lost. Acknowledge once per request; never queue two M8s. */
+    if(trigger==R_TEARDOWN){
+        if(wfd_printf(w,"RTSP/1.0 200 OK\r\nCSeq: %u\r\n\r\n",seq)<0)return WFD_PROTOCOL;
+        wfd_quiet(w);
+        if(!w->session[0]){w->ended=1;return 1;}
+        if(w->pending==R_TEARDOWN)return 1;
+        return wfd_request(w,R_TEARDOWN)==1?1:WFD_PROTOCOL;
+    }
     if(trigger==R_SETUP&&(!w->ready||w->session[0]))return WFD_PROTOCOL;
     if(trigger>=R_PLAY&&!w->session[0])return WFD_PROTOCOL;
     if(wfd_input_set(w,seq,cap,setting)<0)return WFD_PROTOCOL;

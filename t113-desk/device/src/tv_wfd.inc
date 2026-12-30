@@ -16,7 +16,9 @@ static void mirror_end(Desk *d,int code,uint64_t now){
         if(!v->visual)desk_renderer_phone(d,DESK_PHONE_RESTORE);
         reveal(d);
     }
-    wfd_link_stop(&v->wfd);v->probe_at=0;v->dirty=1;
+    if(v->closing)wfd_link_stop(&v->wfd);
+    else if(v->wfd.phase!=WFD_RETRY)wfd_link_resume(&v->wfd,now);
+    v->probe_at=0;v->dirty=1;
     v->playing=v->paused=v->audio=v->frames=v->decoded=v->width=v->height=0;
     v->codec=v->photo=v->position=v->duration=0;
     v->failed=v->error_wfd=0;
@@ -36,9 +38,9 @@ static int mirror_poll(Desk *d,uint64_t now){
         }
         return 0;
     }
-    WfdPhase old=w->phase;
+    WfdPhase old=w->phase;const char *old_problem=w->problem;
     wfd_link_poll(w,v->name,now);
-    if(old!=w->phase){
+    if(old!=w->phase||old_problem!=w->problem){
         v->dirty=1;
         if(w->phase==WFD_ASK){
             v->confirm=(WfdPrompt){0};v->down=v->error_wfd=0;
@@ -120,6 +122,8 @@ static void mirror_snapshot(const TV *v,cJSON *r){
     const WfdLink *w=&v->wfd;
     cJSON_AddBoolToObject(r,"miracast",w->phase==WFD_LISTEN||wfd_busy(w));
     cJSON_AddStringToObject(r,"miracastState",phases[w->phase]);
+    cJSON_AddStringToObject(r,"miracastRetryStage",w->retry_stage?w->retry_stage:"");
+    cJSON_AddBoolToObject(r,"miracastRecovering",w->resume_step!=0);
     cJSON_AddStringToObject(r,"miracastHint",v->error_wfd==WFD_PROTECTED?"此内容要求受保护的显示链路":
         v->error_wfd&&v->mirror_cap==1080?"请重新投屏，将自动尝试 1080p":
         v->error_wfd&&v->mirror_cap==720?"请重新投屏，将自动尝试 720p":

@@ -25,7 +25,7 @@ static struct {
     int enabled,conflict,existing,fail_bind,no_extended,listen_only,connect_failure;
     int idle_calls,idle_failures,guard,busy,renewed;
     int requested,removed,cancelled,attached,released,leased,serving,ext_on,ext_off,stopped;
-    int index,live,ctrl,read_error,read_settings,restored,clear_failures;
+    int index,live,ctrl,read_error,read_settings,restored,clear_failures,lose_used_ack;
     int remove_failures,delayed_remove,no_status,swap_index,status_reads;
     int read_failures,timeout,unsupported,status_settings,written,main_go,locked,previous_alive;
     unsigned pid,generation;
@@ -116,6 +116,7 @@ static int direct_cmd(const char *path,const char *cmd,char *out,size_t cap,int 
     }else if(!strncmp(cmd,"WFD_SUBELEM_SET 0 ",18)){
         if(!cmd[18]&&env.clear_failures){env.clear_failures--;return 0;}
         CHECK(strlen(cmd+18)<sizeof env.advertised);strcpy(env.advertised,cmd+18);
+        if(env.lose_used_ack&&!strcmp(cmd+18,"000600011c440019")){env.lose_used_ack=0;return -1;}
     }else if(!strcmp(cmd,"P2P_EXT_LISTEN 220 440")){
         if(env.no_extended)return 0;
         env.ext_on++;
@@ -314,6 +315,63 @@ static void negotiated_methods(void){
         wfd_link_stop(&w);released(&w);CHECK(!env.removed&&!env.serving);
     }
 }
+static void phone_stop_cycles(void){
+    WfdLink w={0};reset();env.read_settings=1;listen_start(&w);
+    for(unsigned pass=0;pass<128;pass++){
+        uint64_t t=1000+pass*5000;
+        env.index=7;env.lose_used_ack=pass%2;
+        event(&w,PBC,t);CHECK(w.phase==WFD_ASK&&env.requested==pass);
+        wfd_link_answer(&w,1,t+40);event(&w,SUCCESS,t+70);event(&w,START,t+120);
+        dhcp(&w,client_mac,1,0,t+150);dhcp(&w,client_mac,3,0,t+160);
+        CHECK(w.phase==WFD_STREAM&&env.requested==pass+1);
+        if(pass%4<2)env.read_failures=2;
+        if(pass%8>=4)env.clear_failures=2;
+        /* Either the RTSP socket or the P2P group can close first. */
+        if(pass%3==0)event(&w,REMOVE,t+200);
+        else if(pass%3==1)dhcp(&w,client_mac,7,0,t+200);
+        else wfd_link_resume(&w,t+200);
+        CHECK(w.phase==WFD_RETRY&&!w.problem&&!env.locked&&!env.leased&&!w.group.monitor);
+        CHECK(env.attached==env.released&&!w.approved&&!*w.ip&&!*w.peer);
+        wfd_link_poll(&w,NAME,t+439);CHECK(!env.locked);
+        for(unsigned n=0;n<4&&w.phase==WFD_RETRY;n++)wfd_link_poll(&w,NAME,w.expires);
+        CHECK(w.phase==WFD_LISTEN&&!w.problem&&!w.retry_stage&&!w.resume_step);
+        CHECK(!strcmp(env.advertised,WFD_FREE)&&!w.approved&&env.requested==pass+1);
+    }
+    wfd_link_stop(&w);released(&w);CHECK(env.restored==7);
+}
+static void resume_boundaries(void){
+    WfdLink w={0};reset();connect_phone(&w);env.delayed_remove=1;
+    wfd_link_resume(&w,1000);CHECK(w.expires==1240&&env.existing&&!w.problem);
+    /* A slow removal must not keep the screen in an error loop. */
+    wfd_link_poll(&w,NAME,1240);
+    CHECK(w.phase==WFD_RETRY&&!w.problem&&w.resume_step&&!strcmp(w.retry_stage,"group"));
+    env.existing=0;env.index=0;wfd_link_poll(&w,NAME,w.expires);
+    CHECK(w.phase==WFD_LISTEN&&!w.problem&&!w.retry_stage&&!w.resume_step);
+    wfd_link_stop(&w);released(&w);
+    reset();connect_phone(&w);wfd_link_resume(&w,700);env.read_error=1;
+    for(int i=0;i<4;i++){
+        wfd_link_poll(&w,NAME,w.expires);
+        CHECK(w.phase==WFD_RETRY&&!env.locked&&env.attached==env.released);
+        CHECK((w.problem!=NULL)==(i==3)&&!strcmp(w.retry_stage,"read-slot"));
+    }
+    CHECK(!w.resume_step);env.read_error=0;wfd_link_poll(&w,NAME,w.expires);
+    CHECK(w.phase==WFD_LISTEN&&!w.problem&&!w.retry_stage);wfd_link_stop(&w);released(&w);
+    /* A timeout is not permission to take a different interface's busy slot. */
+    reset();env.lose_used_ack=1;connect_phone(&w);env.generation++;
+    wfd_link_resume(&w,400);env.written=0;wfd_link_poll(&w,NAME,w.expires);
+    CHECK(w.phase==WFD_RETRY&&!strcmp(w.retry_stage,"occupied")&&!strcmp(env.advertised,WFD_USED));
+    CHECK(!env.written&&!env.removed&&!env.locked);wfd_link_stop(&w);
+}
+static void phone_stop_lost_ack(void){
+    /* The control service committed the busy flag but its ACK was lost.
+     * A real source can hang up immediately, before the next periodic poll. */
+    WfdLink w={0};reset();env.lose_used_ack=1;connect_phone(&w);
+    wfd_link_stop(&w);CHECK(!env.leased&&env.removed==1&&!env.locked);
+    wfd_link_poll(&w,NAME,5200);
+    CHECK(w.phase==WFD_LISTEN&&!strcmp(env.advertised,WFD_FREE));
+    event(&w,PBC,5300);CHECK(w.phase==WFD_ASK&&env.requested==1);
+    wfd_link_stop(&w);released(&w);
+}
 static void interrupted_cleanup(void){
     WfdLink w={0};reset();connect_phone(&w);env.clear_failures=1;
     wfd_link_stop(&w);released(&w);
@@ -353,7 +411,7 @@ static void pending_group_cleanup(void){
     wfd_link_stop(&w);released(&w);
     /* An accepted remove may finish late. Never repeat it on a different
      * ifindex, another SSID, a client, or an interface replaced during STATUS. */
-    for(int i=0;i<5;i++){
+    for(int i=0;i<6;i++){
         reset();connect_phone(&w);env.delayed_remove=1;
         wfd_link_stop(&w);released(&w);CHECK(env.removed==1&&env.existing);
         if(i==0)env.index++;
@@ -361,6 +419,7 @@ static void pending_group_cleanup(void){
         if(i==2)env.group_status="mode=P2P client\nssid=DIRECT-XX";
         if(i==3)env.swap_index=1;
         if(i==4)env.group_status="mode=P2P GO";
+        if(i==5)env.generation++; /* same group name/index, new supplicant */
         wfd_link_poll(&w,NAME,5100);CHECK(w.phase==WFD_RETRY&&env.removed==1&&env.existing);
         wfd_link_stop(&w);released(&w);
     }
@@ -532,7 +591,7 @@ int main(void){
     aic_idle();long_wait();ownership_changes();
     settings_restore();restart_owned();restart_refused();station_group();
     closing_races();pending_group_cleanup();
-    interrupted_cleanup();
+    phone_stop_cycles();resume_boundaries();phone_stop_lost_ack();interrupted_cleanup();
     discovery();authorization();delayed_group();interrupted();negotiated_methods();
     puts("WFD discovery, consent, peer binding, DHCP, settings, restart ownership, station protection and cleanup passed");
     return 0;

@@ -200,7 +200,21 @@ static void wfd_rest(WfdLink *w){
     if(w->listening)wfd_ok(w,"P2P_STOP_FIND");
     w->extended=w->listening=0;
 }
-static const char *wfd_slot(int advertised){return advertised==2?WFD_USED:WFD_FREE;}
+/* Bitmask of changes made by this process, never inferred from a foreign
+ * advertisement. SET may have taken effect even when its reply times out. */
+enum { WFD_SLOT_FREE=1, WFD_SLOT_USED=2 };
+static int wfd_slot(const char *value){
+    return !strcmp(value,WFD_FREE)?WFD_SLOT_FREE:!strcmp(value,WFD_USED)?WFD_SLOT_USED:0;
+}
+static int wfd_publish(WfdLink *w,int slot){
+    char ack[64];
+    if(!wfd_same_control(w))return 0;
+    int rc=direct_cmd(w->group.ctrl,slot==WFD_SLOT_USED?"WFD_SUBELEM_SET 0 " WFD_USED:
+                      "WFD_SUBELEM_SET 0 " WFD_FREE,ack,sizeof ack,NULL);
+    if(rc==1&&!strcmp(ack,"OK")){w->advertised=slot;return 1;}
+    if(rc<0)w->advertised|=slot;
+    return 0;
+}
 /* A retry after a transient clear failure is local to this process, interface
  * and exact slot. A used slot is never eligible for cross-process recovery. */
 static struct {int slot,extended;uint64_t control_id[4];WfdSettings saved;} wfd_pending;
@@ -208,25 +222,30 @@ static int wfd_unpublish(WfdLink *w){
     char info[128];
     if(!wfd_same_control(w))return -1;
     if(!wfd_read(w,"WFD_SUBELEM_GET 0",info,sizeof info))return 0;
-    if(*info&&strcmp(info,wfd_slot(w->advertised)))return -1;
+    if(*info){
+        int slot=wfd_slot(info);
+        if(!(slot&w->advertised))return -1;
+        w->advertised=slot;
+    }
     wfd_rest(w);
     if(!*info)return 1;
     if(!wfd_ok(w,"WFD_SUBELEM_SET 0 ")||!wfd_read(w,"WFD_SUBELEM_GET 0",info,sizeof info))return 0;
-    return !*info?1:!strcmp(info,wfd_slot(w->advertised))?0:-1;
+    return !*info?1:(wfd_slot(info)&w->advertised)?0:-1;
 }
 /* A group name is reusable, even while the display page is closing. Keep
  * only the identity from our matched temporary GO event, never a passphrase
  * or a group discovered later via INTERFACES. */
-static struct {char ctrl[96],iface[16],ssid[33];int index,tries;} wfd_retired;
+static struct {char ctrl[96],iface[16],ssid[33];int index,tries;uint64_t control_id[4];} wfd_retired;
 static int wfd_retry_group(WfdLink *w){
     DeskDirect *p=&w->group;
     if(!wfd_retired.tries)return 1;
-    if(strcmp(p->ctrl,wfd_retired.ctrl)||direct_index(wfd_retired.iface)!=wfd_retired.index)goto forget;
+    if(strcmp(p->ctrl,wfd_retired.ctrl)||memcmp(wfd_retired.control_id,w->control_id,sizeof w->control_id)||
+       !wfd_same_control(w)||direct_index(wfd_retired.iface)!=wfd_retired.index)goto forget;
     char status[2048],ssid[33],cmd[64];
     wfd_retired.tries--;
     if(!direct_ctrl(p,wfd_retired.iface,"STATUS",status,sizeof status))return 0;
     if(!direct_go(status)||!direct_field(status,"ssid=",ssid,sizeof ssid)||strcmp(ssid,wfd_retired.ssid)||
-       direct_index(wfd_retired.iface)!=wfd_retired.index)goto forget;
+       !wfd_same_control(w)||direct_index(wfd_retired.iface)!=wfd_retired.index)goto forget;
     snprintf(cmd,sizeof cmd,"P2P_GROUP_REMOVE %s",wfd_retired.iface);
     wfd_ok(w,cmd);
     if(direct_index(wfd_retired.iface)==wfd_retired.index)return 0;
@@ -285,7 +304,7 @@ void wfd_link_stop(WfdLink *w){
     if(p->monitor){
         char value[144];int retry=0,late=!p->requested,cleared=1;
         int current=wfd_same_control(w);
-        if(!current){w->approved=0;p->requested=0;}
+        if(!current){w->approved=0;p->requested=p->address_set=0;}
         if(w->advertised)cleared=wfd_unpublish(w);
         wfd_close_events(w);
         if(w->approved&&!w->main_notice&&!p->requested&&cleared>=0)wfd_ok(w,"P2P_CANCEL");
@@ -301,6 +320,7 @@ void wfd_link_stop(WfdLink *w){
                 ok=wfd_ok(w,value);
             }
             if(*p->ssid&&direct_index(p->iface)==p->index){
+                memcpy(wfd_retired.control_id,w->control_id,sizeof w->control_id);
                 strcpy(wfd_retired.ctrl,p->ctrl);strcpy(wfd_retired.iface,p->iface);
                 strcpy(wfd_retired.ssid,p->ssid);wfd_retired.index=p->index;
                 wfd_retired.tries=3;retry=!ok;
@@ -322,6 +342,20 @@ void wfd_link_stop(WfdLink *w){
 }
 static void wfd_again(WfdLink *w,const char *problem,uint64_t now){
     wfd_link_stop(w);w->phase=WFD_RETRY;w->problem=problem;w->expires=now+4500;
+}
+/* The source can remove its group before or after RTSP TEARDOWN. Drain
+ * either order once, then let the supplicant finish removing its interface.
+ * No sleep on the UI thread and no invitation without fresh consent. */
+void wfd_link_resume(WfdLink *w,uint64_t now){
+    wfd_link_stop(w);w->phase=WFD_RETRY;w->expires=now+240;
+    w->resume_step=1;w->retry_stage="settling";
+}
+static void wfd_start_failed(WfdLink *w,const char *stage,const char *problem,uint64_t now){
+    unsigned step=w->resume_step;
+    wfd_again(w,problem,now);w->retry_stage=stage;
+    if(step&&step<=3){
+        w->resume_step=step+1;w->expires=now+(250u<<(step-1));w->problem=NULL;
+    }
 }
 static int wfd_listen(WfdLink *w,uint64_t now){
     /* Most phones start scanning right after the receiver page opens. Keep
@@ -366,22 +400,31 @@ static void wfd_start(WfdLink *w,const char *name,uint64_t now){
     for(size_t k=0;k<sizeof paths/sizeof paths[0]&&!p->monitor;k++){
         strcpy(p->ctrl,paths[k]);direct_cmd(p->ctrl,"ATTACH",value,sizeof value,&p->monitor);
     }
-    if(!p->monitor||!wfd_identity(p->ctrl,w->control_id)||!wfd_lock(w,&old)||
-       !wfd_read(w,"GET wifi_display",value,sizeof value)||(strcmp(value,"0")&&strcmp(value,"1")))goto unavailable;
+    const char *stage="control",*hint;
+    if(!p->monitor||!wfd_identity(p->ctrl,w->control_id))goto unavailable;
+    stage="owner";
+    if(!wfd_lock(w,&old))goto unavailable;
+    stage="wifi-display";
+    if(!wfd_read(w,"GET wifi_display",value,sizeof value)||(strcmp(value,"0")&&strcmp(value,"1")))goto unavailable;
     int disabled=!strcmp(value,"0");
     if(wfd_main_group(w)){wfd_main_busy(w,now);return;}
-    if(!wfd_retry_group(w)||direct_find_group(p)!=0||direct_conflict()){
-        wfd_again(w,"无线直连正忙或网段冲突",now);return;
+    if(!wfd_retry_group(w)||direct_find_group(p)!=0){
+        wfd_start_failed(w,"group","无线直连正忙，正在等待释放",now);return;
     }
+    if(direct_conflict()){
+        wfd_start_failed(w,"route","无线直连网段冲突",now);return;
+    }
+    stage="read-slot";
     if(!wfd_read(w,"WFD_SUBELEM_GET 0",value,sizeof value))goto unavailable;
-    int retry=wfd_pending.slot&&!strcmp(value,wfd_slot(wfd_pending.slot))&&!strcmp(name,wfd_pending.saved.name)&&
+    int retry=(wfd_pending.slot&wfd_slot(value))&&!strcmp(name,wfd_pending.saved.name)&&
               !memcmp(wfd_pending.control_id,w->control_id,sizeof w->control_id);
     wfd_pending.slot=0;
     if(*value&&!retry){
+        stage="occupied";
         if(disabled||strcmp(value,WFD_FREE)||!wfd_recover(w,&old,name))goto unavailable;
     }else{
-        wfd_record(w,NULL);
-        if(retry){*s=wfd_pending.saved;w->listening=w->extended=wfd_pending.extended;}
+        wfd_record(w,NULL);stage="configure";
+        if(retry){w->advertised=wfd_slot(value);*s=wfd_pending.saved;w->listening=w->extended=wfd_pending.extended;}
         else{
             wfd_snapshot(w,s);
             snprintf(s->name,sizeof s->name,"%.32s",name);
@@ -394,8 +437,8 @@ static void wfd_start(WfdLink *w,const char *name,uint64_t now){
             wfd_apply(w,WFD_TYPE,"device_type",WFD_TYPE_VALUE,s->old_type);
             wfd_apply(w,WFD_METHODS,"config_methods",WFD_METHODS_VALUE,s->old_methods);
         }
-        w->advertised=1;
-        if(!wfd_ok(w,"WFD_SUBELEM_SET 0 " WFD_FREE)||!wfd_read(w,"WFD_SUBELEM_GET 0",value,sizeof value)||
+        stage="publish";
+        if(!wfd_publish(w,WFD_SLOT_FREE)||!wfd_read(w,"WFD_SUBELEM_GET 0",value,sizeof value)||
            strcmp(value,WFD_FREE))goto unavailable;
     }
     /* Keep legacy subelement 0 in place. R2 discovery is optional on older
@@ -412,11 +455,16 @@ static void wfd_start(WfdLink *w,const char *name,uint64_t now){
     }
     w->idle_at=now+30000;
     if(w->owner_fd&&wfd_aic_supported())w->guard_at=now+90000;
+    stage="listen";
     if(!wfd_listen(w,now))goto unavailable;
     wfd_remember(w);
-    w->phase=WFD_LISTEN;w->problem=NULL;w->check_at=now+3500;return;
+    w->phase=WFD_LISTEN;w->problem=w->retry_stage=NULL;w->resume_step=0;w->check_at=now+3500;return;
 unavailable:
-    wfd_again(w,"无线显示暂不可用，正在重试",now);
+    hint=!strcmp(stage,"control")?"等待 Wi-Fi 直连服务启动":
+        !strcmp(stage,"occupied")||!strcmp(stage,"owner")?"无线显示正在使用中，等待释放":
+        !strcmp(stage,"listen")||!strcmp(stage,"publish")?"正在恢复无线投屏广播":
+        "无线服务未响应，正在重试";
+    wfd_start_failed(w,stage,hint,now);
 }
 static int wfd_same(const char *s,const char *peer){
     unsigned char a[6],b[6];return wfd_mac(s,a)&&wfd_mac(peer,b)&&!memcmp(a,b,6);
@@ -476,10 +524,14 @@ static void wfd_event(WfdLink *w,const char *event,uint64_t now){
         wfd_main_busy(w,now);return;
     }else if(w->phase==WFD_CONNECT&&wfd_track_group(w,event)){
         if(!direct_listen(p)){wfd_again(w,"无法分配直连地址",now);return;}
-        if(wfd_ok(w,"WFD_SUBELEM_SET 0 " WFD_USED))w->advertised=2;
+        char info[96];
+        if(!wfd_same_control(w)||!wfd_read(w,"WFD_SUBELEM_GET 0",info,sizeof info)||strcmp(info,WFD_FREE)){
+            wfd_again(w,"无线显示已变化，请重新连接",now);return;
+        }
+        wfd_publish(w,WFD_SLOT_USED);
         w->phase=WFD_IP;w->expires=now+14500;w->check_at=now+800;
     }else if(wfd_removed(p,event)){
-        p->requested=p->address_set=w->approved=0;wfd_again(w,NULL,now);
+        p->requested=p->address_set=w->approved=0;wfd_link_resume(w,now);
     }else if(!strncmp(event,"P2P-GO-NEG-FAILURE",18)||!strncmp(event,"P2P-GROUP-FORMATION-FAILURE",27)){
         wfd_again(w,"直连协商失败，请重试",now);
     }
@@ -517,13 +569,13 @@ void wfd_link_poll(WfdLink *w,const char *name,uint64_t now){
     }
     if(!p->dhcp)return;
     if(now>=w->check_at){
-        if(!direct_live(p)||!direct_ctrl_exists(p)){wfd_again(w,NULL,now);return;}
+        if(!direct_live(p)||!direct_ctrl_exists(p)){wfd_link_resume(w,now);return;}
         w->check_at=now+1500;
     }
     direct_serve(p,now);
     if(w->phase==WFD_STREAM){
         const DirectLease *lease=&p->leases[w->slot];
-        if(!lease->bound||lease->until<=now||memcmp(lease->mac,w->client,6))wfd_again(w,NULL,now);
+        if(!lease->bound||lease->until<=now||memcmp(lease->mac,w->client,6))wfd_link_resume(w,now);
         return;
     }
     if(w->phase==WFD_IP)for(int i=0;i<DIRECT_POOL;i++){

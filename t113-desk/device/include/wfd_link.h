@@ -19,10 +19,12 @@ typedef struct {
     unsigned char client[6];
     unsigned port;
     uint64_t expires, check_at, listen_at, idle_at, guard_at;
-    const char *problem;
+    const char *problem,*retry_stage;
+    unsigned resume_step;
 } WfdLink;
 static inline int wfd_busy(const WfdLink *w){return w->phase>=WFD_ASK&&w->phase<=WFD_STREAM;}
 void wfd_link_poll(WfdLink *w,const char *name,uint64_t now);
 void wfd_link_answer(WfdLink *w,int accept,uint64_t now);
 void wfd_link_stop(WfdLink *w);
+void wfd_link_resume(WfdLink *w,uint64_t now);
 #endif

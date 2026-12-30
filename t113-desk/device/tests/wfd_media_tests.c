@@ -73,6 +73,32 @@ static void controls(WfdMedia *w){
     assert(strstr(w->tx,"TEARDOWN rtsp://"));
     assert(sendtext(w,"RTSP/1.0 200 OK\r\nCSeq: 6\r\n\r\n")==1&&w->ended);
 }
+static void remote_stop(void){
+    WfdMedia *w=fixture();
+    assert(wfd_stop_result(w,WFD_IO)==WFD_IO&&!w->ended);
+    assert(wfd_stop_result(w,WFD_TIMEOUT)==WFD_TIMEOUT&&!w->ended);
+    assert(sendtext(w,"OPTIONS * RTSP/1.0\r\nCSeq: 5\r\n\r\n")==1);
+    assert(params(w,"SET","wfd_trigger_method: TEARDOWN\r\n")==1);
+    assert(w->ended&&strstr(w->tx,"200 OK")&&!strstr(w->tx,"TEARDOWN rtsp"));free(w);
+    for(int i=0;i<3;i++){
+        w=fixture();negotiate(w);w->state.audio=1;
+        if(!i){
+            assert(sendtext(w,"TEARDOWN * RTSP/1.0\r\nCSeq: 8\r\n\r\n")==1);
+            assert(w->ended&&strstr(w->tx,"200 OK\r\nCSeq: 8")&&wfd_stop_result(w,WFD_IO)==0);
+        }else{
+            assert(wfd_media_pause(w,1));
+            assert(params(w,"SET","wfd_trigger_method: TEARDOWN\r\n")==1);
+            assert(w->pending==R_TEARDOWN&&!w->state.audio&&strstr(w->tx,"TEARDOWN rtsp://"));
+            unsigned first=w->waiting;w->now+=799;
+            assert(params(w,"SET","wfd_trigger_method: TEARDOWN\r\n")==1);
+            assert(w->waiting==first&&!strstr(w->tx,"TEARDOWN rtsp://")&&strstr(w->tx,"200 OK"));
+            assert(wfd_stop_result(w,1)==1&&!w->ended);
+            if(i==1)assert(wfd_stop_result(w,WFD_IO)==0&&w->ended);
+            else{w->now++;assert(wfd_stop_result(w,1)==0&&w->ended);}
+        }
+        free(w);
+    }
+}
 static void audio_packet(WfdMedia *w){
     /* Two TS packets, one CSRC, extension and RTP padding. Synthetic silence. */
     uint8_t raw[24+376+4]={0xb1,33,255,255,0,0,0,0,0,0,0,1};
@@ -140,5 +166,5 @@ int main(int argc,char **argv){
     assert(argc==1||argc==6);
     if(argc==6){simulated(argv);return 0;}
     WfdMedia *w=fixture();negotiate(w);audio_packet(w);controls(w);free(w);
-    adaptive();telemetry();input_packets();invalid();puts("WFD handshake, control, RTP, LPCM and input bounds passed");return 0;
+    remote_stop();adaptive();telemetry();input_packets();invalid();puts("WFD handshake, control, RTP, LPCM and input bounds passed");return 0;
 }
