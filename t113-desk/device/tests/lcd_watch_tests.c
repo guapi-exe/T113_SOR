@@ -46,6 +46,31 @@ int main(void){
         }
         CHECK(replay.attempts==(unsigned)(context==2));
     }
+    /* Live v2 four-card page: (IRQ, LCD errors, elapsed ms). A desktop
+     * restart alone did not cure this burst. Only idle cards may rebind. */
+    const unsigned short grid_scan[][3]={
+        {61,0,1010},{58,0,980},{60,7,1010},{60,10,1000},{61,10,1020},{57,13,970},
+        {60,12,1000},{60,24,1010},{60,2,1010},{60,12,1000},{59,12,990},{62,14,1040},
+        {58,11,980},{60,23,1000},{60,2,1000},{58,11,980},{61,12,1010},{59,24,1000},
+        {60,0,1010},{58,24,980},{61,3,1010},{59,26,1000},{60,5,1000},{60,0,1000}
+    };
+    for(int context=0;context<3;context++){
+        LcdWatch replay={0};LcdSample scan={0};uint64_t ms=0;unsigned total,errors;
+        CHECK(!sample(&replay,&scan,&ms,0,context!=0,context==2));
+        for(unsigned i=0;i<sizeof(grid_scan)/sizeof(*grid_scan);i++){
+            scan.irq+=grid_scan[i][0];scan.err+=grid_scan[i][1];ms+=grid_scan[i][2];
+            LcdAction action=lcd_watch_tick(&replay,scan,ms,1,context!=0,context==2,&total,&errors);
+            if(action)CHECK(context==2 && action==LCD_INTERMITTENT && i>=9 && i<=12);
+        }
+        CHECK(replay.attempts==(unsigned)(context==2));
+    }
+    /* Enough high counts, but they finish before the desk becomes idle. */
+    LcdWatch transient={0};LcdSample page={0};uint64_t at=0;
+    CHECK(!tick(&transient,&page,&at,0,1));
+    for(int i=0;i<9;i++)CHECK(!tick(&transient,&page,&at,15,1));
+    CHECK(!tick(&transient,&page,&at,0,1));
+    CHECK(!tick(&transient,&page,&at,12,1));
+    for(int i=0;i<60;i++)CHECK(!tick(&transient,&page,&at,0,1));
     for(int i=0;i<40;i++)CHECK(!tick(&w,&s,&t,59,1));
     CHECK(w.bad==2);
     for(int i=0;i<10;i++)CHECK(!tick(&w,&s,&t,60,0));

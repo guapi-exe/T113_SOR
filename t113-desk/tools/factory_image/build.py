@@ -51,7 +51,7 @@ cedar_usr=root/'.build/receiver-sdk/Tina-Linux/out/t113-100ask/staging_dir/targe
 flags+=['-DDSC_PHONE_VIDEO=1','-I',receiver]
 lib=sdk/'lib';target=work/'dsc-splash'
 flags+=['-I',root/'tools/streaming/receiver']
-run('clang',*flags,'-Os','-mthumb','-c',root/'tools/streaming/receiver/native_scanout.c','-o',work/'boot_screen.o')
+run('clang',*flags,'-DDSC_SPLASH_ONLY=1','-Os','-mthumb','-c',root/'tools/streaming/receiver/native_scanout.c','-o',work/'boot_screen.o')
 legacy_frm = '--legacy-rgb565-splash' in sys.argv
 if legacy_frm and ('--splash' not in sys.argv or '--no-rgb565-dither' in sys.argv):
     raise ValueError('Legacy RGB565 compatibility is for a standalone splash update only')
@@ -138,7 +138,7 @@ artifacts=[]
 for exe,main in [('t113-desk',[work/'main.c.o',work/'http.c.o']),
                  ('dsc-update-helper',[work/'update_helper.c.o',work/'firmware_device.c.o'])]:
  target=work/exe
- run('ld.lld','-m','armelf_linux_eabi','--dynamic-linker','/lib/ld-musl-armhf.so.1','--hash-style=both','--gc-sections','-O2','--build-id=sha1','--eh-frame-hdr','-z','noexecstack','-o',target,lib/'crt1.o',lib/'crti.o',lib/'crtbegin.o',*main,*crypto_objects,'--dynamic-list='+str(receiver/'cedar-exports.list'),*(['--export-dynamic-symbol=InitializeVideoDecoder','--export-dynamic-symbol=GetConfigParamterInt'] if exe=='t113-desk' else []),'--start-group',work/'libdesk_core.a',*[obj/('libdesk_'+x+'.a') for x in ('json','lua')],sdk/'libdesk_lvgl.a',lib/'libgcc.a','--end-group','--allow-shlib-undefined','--as-needed','-L'+str(linklibs),'-L'+str(release),'-L'+str(lib),'-L'+str(cedar),*crypto_libs,'-l:libvdecoder.so','-l:libvideoengine.so','-l:libMemAdapter.so','-l:libfreetype.so.6','-l:libcurl.so.4','-l:libasound.so.2','-l:libgcc_s.so.1','-l:libc.so',lib/'crtend.o',lib/'crtn.o')
+ run('ld.lld','-m','armelf_linux_eabi','--dynamic-linker','/lib/ld-musl-armhf.so.1','--hash-style=both','--gc-sections','-O2','--build-id=sha1','--eh-frame-hdr','-z','noexecstack','-o',target,lib/'crt1.o',lib/'crti.o',lib/'crtbegin.o',*main,*crypto_objects,'--dynamic-list='+str(receiver/'cedar-exports.list'),*(['--export-dynamic-symbol=InitializeVideoDecoder','--export-dynamic-symbol=GetConfigParamterInt'] if exe=='t113-desk' else []),'--start-group',work/'libdesk_core.a',*[obj/('libdesk_'+x+'.a') for x in ('json','lua')],sdk/'libdesk_lvgl.a',lib/'libgcc.a','--end-group','--allow-shlib-undefined','--as-needed','-L'+str(linklibs),'-L'+str(release),'-L'+str(lib),'-L'+str(cedar),*crypto_libs,'-l:libvdecoder.so','-l:libvideoengine.so','-l:libMemAdapter.so','-l:libfreetype.so.6','-l:libcurl.so.4','-l:libz.so.1','-l:libasound.so.2','-l:libgcc_s.so.1','-l:libc.so',lib/'crtend.o',lib/'crtn.o')
  run('llvm-strip','--strip-unneeded',target)
  info=subprocess.check_output([str(bin/'llvm-readelf.exe'),'-l','-d','-A',str(target)],text=True)
  assert '/lib/ld-musl-armhf.so.1' in info and 'libc.so]' in info and 'armeabi-v7a' not in info

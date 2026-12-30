@@ -5,12 +5,7 @@
 #define DSC_BOOT_INHERIT_H
 #include "panel_bus.h"
 #define DISP_NODE "/proc/device-tree/soc@3000000/disp@5000000/"
-static int exact_value(const char *path,const char *expected,size_t n){
-    char data[96];int fd=open(path,O_RDONLY|O_CLOEXEC);
-    if(fd<0)return 0;
-    ssize_t size=read(fd,data,sizeof(data));close(fd);
-    return size==(ssize_t)n&&!memcmp(data,expected,n);
-}
+#include "panel_value.h"
 static int bridge_page(GoodixBus *bus,unsigned page){
     int ok=bus_start(bus)&&send_byte(bus,0x52)&&send_byte(bus,0xff)&&send_byte(bus,page);
     int ended=bus_stop(bus);usleep(20);return ok&&ended;

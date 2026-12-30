@@ -10,6 +10,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "boot_protocol.h"
+#ifdef DESK_WITH_G2D
+#include "lcd_rebind.inc"
+#endif
 
 /* Step 1: release the display lock for a second, private scanout. The
  * splash may still draw into its original fb0 page. Step 2: only stop it
@@ -58,6 +61,18 @@ static void stop(int signal_number){(void)signal_number;stopping=1;}
 static void usage(void){puts("DSC native card runtime\n  --cards DIR --state DIR --token-file FILE --bind IPv4 --port 17832\n  --headless [--home] | --fb /dev/fb0 [--gpio]\n  --width 1024 --height 768 (headless only)\n  --font FILE (requires DESK_WITH_FREETYPE)\n  --audio DEVICE (requires DESK_WITH_ALSA)\n  --legacy-helper /absolute/executable\n  --render CARD_ID --output FILE.ppm [--snapshot FILE.json]\n  --scene CARD_ID (print the actual Lua-produced CardScene and exit)");}
 int main(int argc,char **argv){
 #ifdef __linux__
+#ifdef DESK_WITH_G2D
+    /* Application-only updates can leave the original splash in UDISK.
+     * Only the supervised display owner may probe or start this child. */
+    if(argc==2&&(!strcmp(argv[1],"--supports-intermittent-recovery")||
+                 !strcmp(argv[1],"--recover-intermittent"))){
+        const char *supervised=getenv("DSC_SUPERVISED");
+        if(!supervised||strcmp(supervised,"1")||!lcd_panel_owner(1)||
+           flock(STDIN_FILENO,LOCK_EX|LOCK_NB))return 9;
+        if(!strcmp(argv[1],"--supports-intermittent-recovery"))return 0;
+        return recover_dsi(LCD_INTERMITTENT)?0:9;
+    }
+#endif
     if(argc==2&&!strcmp(argv[1],"--tv-player"))return desk_tv_player();
     if(argc==2&&!strcmp(argv[1],"--boot-protocol")){puts("DSC_SPLASH_V2");return 0;}
 #endif

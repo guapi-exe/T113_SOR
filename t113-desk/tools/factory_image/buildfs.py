@@ -60,6 +60,17 @@ def add_factory_cards(project):
         add('opt/dsc/factory/' + rel, data)
 
 
+def check_panel_helper(data):
+    # Old helpers also advertise SPLASH_V2, but cannot recover a running LCD
+    # with intermittent scanout faults. Check the stripped ARM artifact itself.
+    if data[:6] != b'\x7fELF\x01\x01' or data[18:20] != b'\x28\x00':
+        raise ValueError('Expected a little-endian ARM32 dsc-splash')
+    for option in (b'DSC_SPLASH_V2', b'--recover-dsi', b'--supports-output-recovery',
+                   b'--recover-output', b'--supports-intermittent-recovery', b'--recover-intermittent'):
+        if option + b'\x00' not in data:
+            raise ValueError(f'Incompatible dsc-splash: missing {option.decode()}')
+
+
 def populate():
     verify(here,config)
     archive=Path(str(full)+'.tar.gz');manifest=json.loads(Path(str(full)+'.manifest.json').read_bytes());files={a['path']:a for a in manifest['files']}
@@ -83,7 +94,9 @@ def populate():
     assert new['opt/dsc/factory/bin/t113-desk'][0]==(here/'arm/t113-desk').read_bytes()
     assert new['opt/dsc/factory/bin/dsc-update-helper'][0]==(here/'arm/dsc-update-helper').read_bytes()
     for n in ('audio.sh','service.sh','performance.sh','dsc-splash','lvgl-bridge','side-screen','start-panel.sh'):
-        if n=='dsc-splash':b=(here/'arm'/n).read_bytes()
+        if n=='dsc-splash':
+            b=(here/'arm'/n).read_bytes()
+            check_panel_helper(b)
         elif n in ('service.sh','start-panel.sh'):b=(deploy/n).read_bytes()
         else:b=panel(n)
         add('opt/dsc/panel/'+n,b,0o755)

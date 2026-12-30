@@ -32,26 +32,51 @@ static int panel_idle(Desk *d,uint64_t now){
         !d->settings_ui && !d->screen_terminal && !d->printer_editor && !d->notice_count &&
         !desk_renderer_animating(d);
 }
-static int panel_child(int input,const char *path,const char *argument,int log_fd,unsigned limit){
+static int panel_child_status(int input,const char *path,const char *argument,int log_fd,unsigned limit){
     pid_t pid=fork();
     if(pid==0){
         if(dup2(input,STDIN_FILENO)<0 || (log_fd>=0 &&
            (dup2(log_fd,STDOUT_FILENO)<0 || dup2(log_fd,STDERR_FILENO)<0)))_exit(126);
         execl(path,path,argument,(char*)NULL);_exit(127);
     }
-    if(pid<0)return 0;
+    if(pid<0)return -1;
     uint64_t limit_at=desk_millis()+limit;
     for(;;){
         int status=0;pid_t r=waitpid(pid,&status,WNOHANG);
-        if(r==pid)return WIFEXITED(status)&&WEXITSTATUS(status)==0;
-        if(r<0 && errno!=EINTR)return 0;
+        if(r==pid)return WIFEXITED(status)?WEXITSTATUS(status):-1;
+        if(r<0 && errno!=EINTR)return -1;
         if(desk_millis()>=limit_at){
             kill(pid,SIGKILL);
             while(waitpid(pid,&status,0)<0&&errno==EINTR){}
-            return 0;
+            return -1;
         }
         desk_sleep(20);
     }
+}
+static int panel_child(int input,const char *path,const char *argument,int log_fd,unsigned limit){
+    return panel_child_status(input,path,argument,log_fd,limit)==0;
+}
+static int panel_ready(const Desk *d){
+    return panel_can_recover(d)&&!access(PANEL_BRIDGE,X_OK)&&
+        access("/mnt/UDISK/dsc-apps/.maintenance",F_OK)<0&&errno==ENOENT&&
+        access("/mnt/UDISK/dsc-apps/state/updates/activating.json",F_OK)<0&&errno==ENOENT;
+}
+static const char *panel_helper(int lock,LcdAction reason){
+    const int partial=reason==LCD_INTERMITTENT;
+    const char *check=partial?"--supports-intermittent-recovery":"--supports-output-recovery";
+    int status=panel_child_status(lock,PANEL_SPLASH,check,-1,1000);
+    if(!status)return PANEL_SPLASH;
+#ifdef DESK_WITH_G2D
+    /* Exit 2 is an unknown argument on the previous output-only helper.
+     * Never fall back on a timeout, a missing binary or a runtime error. */
+    if(partial&&status==2&&panel_child(lock,PANEL_SPLASH,"--supports-output-recovery",-1,1000)&&
+       panel_child(lock,"/proc/self/exe",check,-1,1000)){
+        fprintf(stderr,"LCD recovery: output-only splash; using desktop helper\n");
+        return "/proc/self/exe";
+    }
+#endif
+    fprintf(stderr,"LCD recovery skipped: %s returned %d\n",check,status);
+    return NULL;
 }
 static int panel_train(int lock){
     char path[]="/tmp/dsc-retrain-XXXXXX";
@@ -71,13 +96,11 @@ static int panel_train(int lock){
 }
 static int panel_restore(Desk *d,LcdAction reason){
     const int partial=reason==LCD_INTERMITTENT;
-    const char *can_recover=partial?"--supports-intermittent-recovery":"--supports-output-recovery";
     const char *recover=partial?"--recover-intermittent":"--recover-output";
     char error[DESK_ERR]={0};
-    if(!panel_can_recover(d)||access(PANEL_BRIDGE,X_OK)||
-       access("/tmp/dsc-ui-ready",F_OK)||!access("/mnt/UDISK/dsc-apps/.maintenance",F_OK)||
-       !access("/mnt/UDISK/dsc-apps/state/updates/activating.json",F_OK)||
-       !panel_child(d->display_lock,PANEL_SPLASH,can_recover,-1,1000))return 0;
+    if(!panel_ready(d))return 0;
+    const char *helper=panel_helper(d->display_lock,reason);
+    if(!helper||!panel_ready(d)||(partial&&!panel_idle(d,desk_millis())))return 0;
     /* Hide the fbdev handoff: a failing DSI stream may become invalid on
      * every scan when we return to fb0. Keep the PWM lease until parked. */
     unsigned level=(unsigned)d->backlight_last;
@@ -90,7 +113,7 @@ static int panel_restore(Desk *d,LcdAction reason){
      * reader before retraining; discovery resumes on the next desk tick. */
     desk_touch_close(d);d->touch_retry=0;
     desk_backlight_close(d);
-    int attached=panel_child(d->display_lock,PANEL_SPLASH,recover,-1,5000);
+    int attached=panel_child(d->display_lock,helper,recover,-1,5000);
     int link=attached&&panel_train(d->display_lock);
     int renderer=desk_renderer_activate(d,1,error);
     int frame=renderer&&desk_render(d,error);

@@ -103,9 +103,11 @@ target_compile_definitions(t113-desk PRIVATE _CRT_SECURE_NO_WARNINGS _DEFAULT_SO
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(DSC_SCANOUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tools/streaming/receiver")
   if(DESK_WITH_G2D)
+    target_include_directories(t113-desk PRIVATE "${VENDOR}/t113-uapi")
+    target_compile_definitions(t113-desk PRIVATE DESK_WITH_G2D=1)
     add_executable(dsc-splash src/boot_splash.c "${DSC_SCANOUT_DIR}/native_scanout.c")
     target_include_directories(dsc-splash PRIVATE include "${DSC_SCANOUT_DIR}" "${VENDOR}/t113-uapi")
-    target_compile_definitions(dsc-splash PRIVATE _DEFAULT_SOURCE)
+    target_compile_definitions(dsc-splash PRIVATE _DEFAULT_SOURCE DSC_SPLASH_ONLY=1)
     target_link_libraries(dsc-splash PRIVATE m)
   endif()
   add_executable(dsc-restore src/storage_restore.c

@@ -31,7 +31,18 @@ def load_builder():
     return builder
 
 
+SPLASH = (b'\x7fELF\x01\x01' + bytes(12) + b'\x28\x00DSC_SPLASH_V2\x00--recover-dsi\x00'
+          b'--supports-output-recovery\x00--recover-output\x00--supports-intermittent-recovery\x00--recover-intermittent\x00')
+
+
 class FactoryCardTests(unittest.TestCase):
+    def test_rejects_legacy_and_partial_panel_helpers(self):
+        builder = load_builder()
+        for data in [SPLASH.split(b'--supports-intermittent')[0],
+                     SPLASH.split(b'--recover-intermittent')[0], SPLASH[6:]]:
+            with self.assertRaises(ValueError):
+                builder.check_panel_helper(data)
+
     def test_exact_payload_and_seed(self):
         builder = load_builder()
         builder.add_factory_cards(PROJECT)
@@ -76,8 +87,10 @@ class FactoryReadbackTests(unittest.TestCase):
             'bin/dsc-ssh': (b'\x7fELF\x01' + bytes(13) + b'\x28\x00/proc/net/dev', 0o755),
             'licenses/dsc-ssh.LICENSE': (b'Go\n\nnotice\ngolang.org/x/crypto\n\nnotice\ngolang.org/x/sys\n\nnotice', 0o644),
             'bin/side-screen': (b'receiver', 0o755),
+            'panel/dsc-splash': (SPLASH, 0o755),
         }
         self.files.update({'opt/dsc/' + k: v for k, v in self.artifacts.items()})
+        builder.seed('panel')
         self.files['opt/dsc/assets/certs/cacert.pem'] = (b'certificates', 0o644)
 
     def check_readback(self, files):
@@ -104,6 +117,10 @@ class FactoryReadbackTests(unittest.TestCase):
                            ('factory/cards/music/radio-1.jpg', (b'obsolete', 0o644)),
                            ('factory/cards/system/card.lua', (b'old script', 0o644)),
                            ('factory.files', (index + index, 0o600)),
+                           ('panel/dsc-splash', (SPLASH, 0o644)),
+                           ('panel/dsc-splash', (b'outdated', 0o755)),
+                           ('panel.files', (b'', 0o600)),
+                           ('panel.files', (self.files['opt/dsc/panel.files'][0] * 2, 0o600)),
                            ('bin/dsc-ssh', (self.artifacts['bin/dsc-ssh'][0], 0o644)),
                            ('licenses/dsc-ssh.LICENSE', (b'missing notices', 0o644))]:
             files = self.files.copy()

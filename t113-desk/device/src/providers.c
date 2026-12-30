@@ -197,8 +197,14 @@ static void sample_lcd(Desk *d,Providers *p,cJSON *sys,const char *lcd){
         fprintf(stderr,"LCD output errors at %llu ms: %u of %u IRQs\n",(unsigned long long)now,bad,total);
     if(p->lcd_verifying){
         /* The first sample after a modeset is a fresh counter baseline. */
-        if(!eligible||!valid||bad)p->lcd_verifying=0;
-        else if(total>=30&&total<=120&&!--p->lcd_verifying)p->lcd_recovered=1;
+        if(!eligible||!valid||bad){
+            fprintf(stderr,"LCD recovery check %s: eligible=%d valid=%d errors=%u/%u\n",
+                !eligible||!valid?"interrupted":"failed",eligible,valid,bad,total);
+            p->lcd_verifying=0;
+        }else if(total>=30&&total<=120&&!--p->lcd_verifying){
+            p->lcd_recovered=1;
+            fprintf(stderr,"LCD recovery verified on five clean desktop samples\n");
+        }
     }
     if(attempt){
         fprintf(stderr,"LCD %s fault at %llu ms: err=%u irq=%llu affected=%u\n",

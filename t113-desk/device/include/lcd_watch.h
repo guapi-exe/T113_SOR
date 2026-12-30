@@ -51,16 +51,23 @@ static inline void lcd_history(LcdWatch *w, unsigned total, unsigned errors, int
     }else w->quiet_run=0;
     if(w->records<sizeof(w->recent))w->records++;
     memmove(w->recent+1,w->recent,w->records-1);
-    /* Near-total stalls have their own stricter confirmation below. */
-    w->recent[0]=(uint8_t)(errors>=total-total/10?0:errors);
-    unsigned score=0,early=0,latest=0;
+    /* Keep the normal 0..4 score; reserve 5 for >=10% bad IRQs with
+     * at least six faults. Near-total stalls have a separate confirmation. */
+    enum { DENSE=5 };
+    w->recent[0]=(uint8_t)(errors>=total-total/10 ? 0 :
+        errors>=6 && errors*10>=total ? DENSE : errors>4 ? 4 : errors);
+    unsigned score=0,early=0,latest=0,dense=0;
     for(unsigned i=0;i<w->records;i++)if(w->recent[i]){
         w->affected++;
         score+=w->recent[i]>4?4:w->recent[i];
         if(i>=30)early++;
         if(i<5)latest++;
+        if(i<10 && w->recent[i]==DENSE)dense++;
     }
-    w->intermittent=early>=3 && latest>=3 && w->affected>=12 && score>=24;
+    /* Repeated whole-screen corruption: require ten valid windows and
+     * a still-active incident. Page changes alone must not trigger this. */
+    int severe=w->records>=10 && dense>=8 && w->recent[0]==DENSE && w->recent[1]==DENSE;
+    w->intermittent=severe || (early>=3 && latest>=3 && w->affected>=12 && score>=24);
 }
 /* One attempt per incident. Share a ten-minute cooldown; intermittent
  * faults also require five clean minutes before another idle check. */

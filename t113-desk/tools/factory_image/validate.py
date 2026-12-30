@@ -25,12 +25,19 @@ def check_factory_payload(readback, project, arm):
         assert member.isfile() and member.mode == 0o644 and readback.extractfile(member).read() == src, rel
         verified.append(f'{hashlib.md5(src).hexdigest()} 644 {rel}')
     assert rows == verified, 'Incomplete, stale or duplicated card entries in factory.files'
-    for rel, mode in [('bin/dsc-ssh', 0o755), ('licenses/dsc-ssh.LICENSE', 0o644), ('bin/side-screen', 0o755)]:
+    for rel, mode in [('bin/dsc-ssh', 0o755), ('licenses/dsc-ssh.LICENSE', 0o644), ('bin/side-screen', 0o755),
+                      ('panel/dsc-splash', 0o755)]:
         member = readback.getmember('opt/dsc/' + rel)
         assert member.isfile() and member.mode == mode, rel
         shipped = readback.extractfile(member).read()
         assert shipped and shipped == (arm / member.name.rsplit('/', 1)[-1]).read_bytes(), rel
-        if rel == 'bin/dsc-ssh':
+        if rel == 'panel/dsc-splash':
+            check_panel_helper(shipped)
+            seed = readback.extractfile('opt/dsc/panel.files').read().decode().splitlines()
+            assert [line for line in seed if line.split(' ', 2)[-1] == 'dsc-splash'] == [
+                f'{hashlib.md5(shipped).hexdigest()} 755 dsc-splash'
+            ], 'Stale or missing dsc-splash in panel.files'
+        elif rel == 'bin/dsc-ssh':
             assert shipped[:5] == b'\x7fELF\x01' and shipped[18:20] == b'\x28\0' and b'/proc/net/dev' in shipped
         elif rel.endswith('.LICENSE'):
             assert all(notice in shipped for notice in (b'Go\n\n', b'golang.org/x/crypto\n\n', b'golang.org/x/sys\n\n'))

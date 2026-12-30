@@ -1,7 +1,9 @@
 /* Explicit V1 fb0 template: never recover its address from a potentially empty
  * V1/V2 layer cache and never request a framebuffer DMA-BUF export. */
 #include "native_scanout.h"
+#ifndef DSC_SPLASH_ONLY
 #include "monitor.h"
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 typedef uint32_t u32;
@@ -45,12 +47,21 @@ int native_scanout_validate(void){
     if(!equal_scanout(&got,&expected))return failure(6);
     valid=1;error_code=0;return 0;
 }
+/* The boot/recovery helper owns only fb0. The running receiver also
+ * retires the cursor in the same layer transaction. */
+static int submit_rgb(void){
+#ifdef DSC_SPLASH_ONLY
+    return command(DISP_LAYER_SET_CONFIG,&expected);
+#else
+    return cursor_present_native(disp,&expected);
+#endif
+}
 int native_scanout_present(int fb,unsigned yoffset){
     struct fb_var_screeninfo pan=original;
     if(disp<0||yoffset>original.yres_virtual-original.yres)return failure(1);
     expected=template;expected.info.fb.crop.y=(int64_t)yoffset<<32;
     /* Populate the full V1 layer before the BSP's pan reads it and caches it. */
-    if(cursor_present_native(disp,&expected)<0)return failure(2);
+    if(submit_rgb()<0)return failure(2);
     restores++;
     if(native_scanout_validate()<0)return -1;
     pan.yoffset=yoffset;
@@ -70,7 +81,7 @@ int native_scanout_rgb888(uintptr_t iova){
     expected.info.fb.crop.x=expected.info.fb.crop.y=0;
     expected.info.fb.size[0]=(struct disp_rectsz){width,height};
     expected.info.fb.size[1]=expected.info.fb.size[2]=(struct disp_rectsz){0,0};
-    if(cursor_present_native(disp,&expected)<0)return failure(2);
+    if(submit_rgb()<0)return failure(2);
     restores++;
     return native_scanout_validate();
 }
