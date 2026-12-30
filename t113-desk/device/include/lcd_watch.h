@@ -23,6 +23,27 @@ static inline int lcd_read_sample(const char *lcd,LcdSample *out){
     if(!line)return 0;
     return sscanf(line+1," err:%u skip:%*u irq:%llu",&out->err,&out->irq)==2;
 }
+/* Same four-lane RGB565 input as start-panel.sh. Three copies of a
+ * single good read are not three independent LT8911 samples. */
+static inline int lcd_bridge_verified(const char *log){
+    static const char trained[]="LINK_VERIFIED=1 RBR=06 lanes=4 lane01=77 lane23=77 align=01";
+    unsigned seen=0;int linked=0;
+    for(const char *p=log;p&&*p;){
+        size_t n=strcspn(p,"\r\n");
+        if(n==sizeof(trained)-1&&!memcmp(p,trained,n))linked=1;
+        if(!strncmp(p,"MIPI sample=",12)){
+            unsigned index,khz,vt;int offset=0;
+            if(sscanf(p,"MIPI sample=%1u byteclock_st=03 measured_kHz=%8u word_bytes=4096 "
+                       "dtype=47 active_lines=1536 vtotal=%5u pcr=%n",&index,&khz,&vt,&offset)!=3||
+               index<1||index>3||(seen&(1u<<index))||!khz||khz>0xffffff||vt<1547||vt>1551||
+               !offset||(size_t)offset+2!=n||!strchr("13579bBdDfF",p[offset])||
+               !strchr("0123456789abcdefABCDEF",p[offset+1]))return 0;
+            seen|=1u<<index;
+        }
+        p+=n;p+=strspn(p,"\r\n");
+    }
+    return linked&&seen==0x0e;
+}
 static inline int lcd_stuck(LcdSample a,LcdSample b){
     return b.irq>a.irq && b.err>=a.err && b.irq-a.irq>=30 && b.irq-a.irq<=180 &&
            b.irq-a.irq==b.err-a.err;

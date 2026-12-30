@@ -9,7 +9,25 @@ static LcdAction sample(LcdWatch *w, LcdSample *s, uint64_t *t, int bad, int eli
 static LcdAction tick(LcdWatch *w,LcdSample *s,uint64_t *t,int bad,int eligible){
     return sample(w,s,t,bad,eligible,1);
 }
+static int link_checks(void){
+    const char *capture="LINK_VERIFIED=1 RBR=06 lanes=4 lane01=77 lane23=77 align=01\n"
+        "MIPI sample=1 byteclock_st=03 measured_kHz=101998 word_bytes=4096 dtype=47 active_lines=1536 vtotal=1549 pcr=52\n"
+        "MIPI sample=2 byteclock_st=03 measured_kHz=101998 word_bytes=4096 dtype=47 active_lines=1536 vtotal=1549 pcr=52\n"
+        "MIPI sample=3 byteclock_st=03 measured_kHz=101998 word_bytes=4096 dtype=47 active_lines=1536 vtotal=1549 pcr=52\n";
+    char text[640];
+    CHECK(lcd_bridge_verified(capture));
+    CHECK(!lcd_bridge_verified(NULL)&&!lcd_bridge_verified(strchr(capture,'\n')+1));
+    const char *invalid[][2]={{"lanes=4","lanes=2"},{"sample=3","sample=2"},{"pcr=52","pcr=42"},
+        {"st=03","st=00"},{"101998","000000"},{"1536","1535"},{"4096","6144"},{"1549","0001"}};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++){
+        strcpy(text,capture);char *part=strstr(text,invalid[i][0]);CHECK(part);
+        memcpy(part,invalid[i][1],strlen(invalid[i][1]));CHECK(!lcd_bridge_verified(text));
+    }
+    strcpy(text,capture);*strstr(text,"MIPI sample=3")=0;CHECK(!lcd_bridge_verified(text));
+    return 0;
+}
 int main(void){
+    CHECK(link_checks()==0);
     LcdWatch w={0}; LcdSample s={0},end={0};uint64_t t=0;
     const char *display="mgr0: err[104226]\n lcd output backlight(  0) fps:58.8 2048x1536\n\terr:49572\tskip:3257\tirq:897997\tvsync:130898\tvsync_skip:0\n";
     CHECK(lcd_read_sample(strstr(display,"lcd output"),&s));

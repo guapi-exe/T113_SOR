@@ -84,12 +84,7 @@ static int panel_train(int lock){
     int ok=panel_child(lock,PANEL_BRIDGE,"dsi",fd,12000);
     close(fd);
     char *s=desk_read(path,16384);
-    int samples=0;
-    if(s)for(char *p=s;(p=strstr(p,"word_bytes=4096 dtype=47 active_lines=1536 "));p++){
-        char *bit=strstr(p,"pcr="), *end=strchr(p,'\n');unsigned value;
-        if(bit&&(!end||bit<end)&&sscanf(bit,"pcr=%x",&value)==1&&(value&16))samples++;
-    }
-    ok=ok&&s&&strstr(s,"LINK_VERIFIED=1 RBR=06 lanes=4 lane01=77 lane23=77 align=01")&&samples==3;
+    ok=ok&&lcd_bridge_verified(s);
     free(s);
     if(rename(path,ok?"/tmp/t113-side-link.log":"/tmp/dsc-last-link-failure.log"))unlink(path);
     return ok;

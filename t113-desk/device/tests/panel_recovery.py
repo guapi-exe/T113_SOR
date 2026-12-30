@@ -9,7 +9,8 @@ DEPLOY = Path(__file__).resolve().parents[2] / 'deploy'
 LINK = 'LINK_VERIFIED=1 RBR=06 lanes=4 lane01=77 lane23=77 align=01\n'
 ZERO = LINK + ''.join('MIPI sample=%d byteclock_st=00 measured_kHz=0 word_bytes=0 '
                       'dtype=00 active_lines=0 vtotal=0 pcr=00\n' % i for i in (1, 2, 3))
-GOOD = LINK + 'MIPI sample=1 byteclock_st=03 measured_kHz=101998 word_bytes=4096 dtype=47 active_lines=1536 vtotal=1549 pcr=52\n'
+GOOD = LINK + ''.join('MIPI sample=%d byteclock_st=03 measured_kHz=101998 word_bytes=4096 '
+                      'dtype=47 active_lines=1536 vtotal=1549 pcr=52\n' % i for i in (1, 2, 3))
 
 
 def replay(args, worker, failure, success):
@@ -50,7 +51,10 @@ cat first
 [ -f healthy ]''')
         stub('dsc-splash', 'echo "$1" >> trace')
         stub('side-screen', 'if [ "$1" = ctl ]; then exit 1; fi\necho desktop >> trace')
+        cases = 0
         def run(log, expected, status):
+            nonlocal cases
+            cases += 1
             write('first', log)
             write('trace', '')
             write('delays', '')
@@ -60,10 +64,16 @@ cat first
             assert (result.returncode, trace) == (status, expected), (worker, result, trace)
         (wd / 'healthy').touch()
         run(success, ['bridge', 'desktop'], 0)
-        (wd / 'healthy').unlink()
-        for bad in [failure.replace('LINK_VERIFIED=1', 'LINK_VERIFIED=0'),
+        # A successful bridge process is not proof that the incoming
+        # pixels are usable. Require three distinct, stable samples.
+        for bad in [''.join(GOOD.splitlines(keepends=True)[:2]),
+                    GOOD.replace('sample=3', 'sample=2'),
+                    GOOD.replace('active_lines=1536', 'active_lines=1535', 1),
+                    GOOD.replace('pcr=52', 'pcr=42', 1),
+                    failure.replace('LINK_VERIFIED=1', 'LINK_VERIFIED=0'),
                     failure.split('MIPI sample=3')[0], failure.replace('measured_kHz=0', 'measured_kHz=42', 1)]:
             run(bad, ['bridge'] * 5, 4)
+        (wd / 'healthy').unlink()
         (wd / 'retry').touch()
         run(failure, ['bridge', '--recover-dsi', 'bridge', 'desktop'], 0)
         (wd / 'retry').unlink()
@@ -116,7 +126,7 @@ cat first
         (wd / 'again').unlink()
         write('nacks', '1\n')
         run(failure, ['bridge', '--recover-dsi'] + ['bridge'] * 4, 4)
-        print(worker.relative_to(DEPLOY), '19 cases passed', flush=True)
+        print(worker.relative_to(DEPLOY), f'{cases} cases passed', flush=True)
 
 
 if __name__ == '__main__':
