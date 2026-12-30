@@ -219,7 +219,7 @@ int desk_data_valid(const cJSON *v,char *error){
     }
     if(cJSON_GetArraySize(dj_get(v,"conversations"))>100||cJSON_GetArraySize(dj_get(v,"stocks"))>50)return fail(error,"Snapshot exceeds record limit");return 1;
 }
-cJSON *desk_default_settings(void){cJSON *settings=dj_parse("{\"mode\":\"cards\",\"brightness\":35,\"rotation\":0,\"theme\":\"dark\",\"layout\":\"single\",\"activeCardId\":\"clock\",\"cardOrder\":[\"clock\",\"ai-usage\",\"system\",\"pc-monitor\",\"printers\",\"notes\",\"weather\",\"calendar\",\"music\",\"github\",\"servers\",\"smart-home\",\"smart-slot\"],\"carouselEnabled\":false,\"carouselSeconds\":20,\"fpsLimit\":30,\"encoderReversed\":false,\"showStatusBar\":true,\"timeZone\":\"Asia/Shanghai\"}");desk_settings_migrate(settings);return settings;}
+cJSON *desk_default_settings(void){cJSON *settings=dj_parse("{\"mode\":\"cards\",\"brightness\":35,\"rotation\":0,\"theme\":\"dark\",\"layout\":\"single\",\"activeCardId\":\"clock\",\"cardOrder\":[\"clock\",\"ai-usage\",\"ai-tasks\",\"system\",\"pc-monitor\",\"printers\",\"notes\",\"weather\",\"calendar\",\"music\",\"github\",\"servers\",\"smart-home\",\"smart-slot\"],\"carouselEnabled\":false,\"carouselSeconds\":20,\"fpsLimit\":30,\"encoderReversed\":false,\"showStatusBar\":true,\"timeZone\":\"Asia/Shanghai\"}");desk_settings_migrate(settings);return settings;}
 cJSON *desk_default_data(void){return dj_parse("{\"schemaVersion\":1,\"receivedAt\":null,\"usage\":{\"source\":\"none\",\"scope\":\"unconfigured\",\"collectedAt\":null,\"sourceLastEventAt\":null,\"freshness\":\"unconfigured\",\"period\":\"today\",\"timeZone\":\"UTC\",\"requests\":0,\"inputTokens\":0,\"outputTokens\":0,\"cacheReadTokens\":0,\"cacheWriteTokens\":0,\"totalTokens\":0,\"costUsd\":null,\"estimatedCost\":false,\"models\":[],\"daily\":[],\"warnings\":[]},\"conversations\":[],\"stocks\":[],\"audio\":{\"available\":false,\"rms\":0,\"peak\":0,\"bands\":[],\"updatedAt\":null,\"source\":\"unavailable\"},\"system\":{\"cpuPercent\":null,\"memoryUsedMb\":null,\"memoryTotalMb\":null,\"temperatureC\":null,\"uptimeSeconds\":null,\"ipAddress\":null}}");}
 int desk_permission(const DeskCard *card,const char *permission){cJSON *a=dj_get(card->manifest,"permissions"),*v;for(v=a?a->child:NULL;v;v=v->next)if(dj_type(v,cJSON_String)&&!strcmp(v->valuestring,permission))return 1;return 0;}
 cJSON *desk_context(Desk *d,DeskCard *card){
@@ -253,6 +253,11 @@ cJSON *desk_context(Desk *d,DeskCard *card){
         cJSON_AddItemToObject(ctx,"music",desk_music_snapshot(d));
     if(card->builtin&&!strcmp(card->id,"weather"))
         cJSON_AddItemToObject(ctx,"weather",desk_weather_snapshot(d,d->focused||!d->home.enabled));
+    if(card->builtin&&!strcmp(card->id,"ai-tasks")&&d->agent_tasks){
+        uint64_t age=(desk_millis()-d->agent_tasks_at)/1000;
+        cJSON *tasks=dj_clone(d->agent_tasks);
+        if(tasks){dj_set(tasks,"age",cJSON_CreateNumber((double)age));cJSON_AddItemToObject(ctx,"agentTasks",tasks);}
+    }
     if(card->builtin&&!strcmp(card->id,"pc-monitor")&&d->computer){
         uint64_t t=desk_millis(),age=t>d->computer_at?t-d->computer_at:0;
         if(desk_pc_phase(d,t)){

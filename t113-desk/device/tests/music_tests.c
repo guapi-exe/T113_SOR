@@ -35,6 +35,26 @@ static void image(Desk *d,const char *out,const char *name){
     CHECK(desk_scene_valid(d->frame,err));CHECK(find_id(d->frame,"nodes","song"));
     if(out){char path[DESK_PATH];snprintf(path,sizeof path,"%s/%s.ppm",out,name);CHECK(desk_renderer_ppm(d,path,err));}
 }
+static void check_roll(Desk *d,cJSON *song,const char *id){
+    /* Keep the memory framebuffer, but tick the real animation scheduler. */
+    int headless=d->headless;d->headless=0;
+    cJSON *before=desk_renderer_status(d);
+    CHECK(dj_num(find_id(d->frame,"nodes",id),"revision",0)>0);
+    dj_set(song,"positionMs",cJSON_CreateNumber(96030));
+    cJSON *reply=desk_music_exchange(d,song);CHECK(reply);cJSON_Delete(reply);
+    CHECK(desk_render(d,err));cJSON *after=desk_renderer_status(d);
+    CHECK(dj_bool(after,"lyricRolling",0)&&dj_num(after,"lyricRolls",0)==dj_num(before,"lyricRolls",0)+1);
+    cJSON_Delete(after);cJSON_Delete(before);
+    uint64_t start=desk_millis();
+    /* E.g. the clock tile refreshes mid-roll. Neither restart nor cut it. */
+    desk_sleep(24);desk_renderer_poll(d);CHECK(desk_render(d,err));
+    after=desk_renderer_status(d);CHECK(dj_bool(after,"lyricRolling",0));cJSON_Delete(after);
+    do{desk_sleep(10);desk_renderer_poll(d);}while(desk_millis()-start<330);
+    after=desk_renderer_status(d);CHECK(!dj_bool(after,"lyricRolling",1)&&dj_num(after,"lastLyricFrames",0)>=3);
+    cJSON_Delete(after);d->headless=headless;
+    dj_set(song,"positionMs",cJSON_CreateNumber(87000));
+    reply=desk_music_exchange(d,song);CHECK(reply);cJSON_Delete(reply);CHECK(desk_render(d,err));
+}
 int main(int argc,char **argv){
     static Desk d;char dir[DESK_PATH],path[DESK_PATH];CHECK(argc>=3&&desk_mkdir(argv[2]));
     snprintf(dir,sizeof dir,"%s/run-%llu",argv[2],(unsigned long long)desk_millis());CHECK(desk_init(&d,argv[1],dir,err));
@@ -62,7 +82,19 @@ int main(int argc,char **argv){
     tap(&d,"repeat",.5);v=desk_music_snapshot(&d);CHECK(dj_num(v,"loop",0)==1);cJSON_Delete(v);
     cJSON *song=dj_parse("{\"key\":\"sample\",\"title\":\"晚风来信\",\"artist\":\"海岸线\",\"positionMs\":87000,\"durationMs\":221000,\"playing\":true,\"toggle\":true,\"previous\":true,\"next\":true,\"seek\":true}");
     CHECK(!desk_music_exchange(&d,song));tap(&d,"computer",.5);CHECK(desk_music_remote(&d));
+    /* Auto mode shouldn't ask for a tap while loading or backing off. */
+    const char *states[]={"checking","searching","retrying","incomplete","missing","error","disabled","manual"};
+    for(size_t i=0;i<sizeof states/sizeof *states;i++){
+        dj_set(song,"lyricsState",cJSON_CreateString(states[i]));
+        cJSON *answer=desk_music_exchange(&d,song);CHECK(answer);cJSON_Delete(answer);
+        CHECK(desk_render(&d,err));
+        CHECK(!!find_id(d.frame,"actions","lyrics")== (i>=4));
+        if(i==2) CHECK(strstr(dj_str(find_id(d.frame,"nodes","lyric-hint"),"text",""),"自动重试"));
+    }
+    cJSON_DeleteItemFromObject(song,"lyricsState");
     cJSON_AddStringToObject(song,"lrc","[00:01.00]灯光亮起\n[01:03]远处的帆慢慢靠岸\n[01:14.50]我听见潮水漫过长堤\n[01:25]晚风替我寄来一封信\n[01:25]A letter on the evening breeze\n[01:36]写着那一年的夏天\n[01:48]还有等在窗边的你");
+    cJSON_AddStringToObject(song,"album","播放测试");cJSON_AddStringToObject(song,"source","QQ 音乐");
+    cJSON_AddStringToObject(song,"lyricsState","ready");cJSON_AddStringToObject(song,"lyricsSource","local");
     cJSON_AddNumberToObject(song,"kbps",320);cJSON_AddBoolToObject(song,"meter",1);
     cJSON_AddItemToObject(song,"levels",dj_parse("[[17,35,59,121,187,96,23,63,82,151,158,125,91,65,40,59,51,91,216,113,91,74,51,80],[55,30,15,21,86,73,191,215,135,75,88,95,41,35,49,89,61,71,122,89,68,37,22,13]]"));
     const char *fixture=getenv("DSC_TEST_COVER_B64");
@@ -73,8 +105,11 @@ int main(int argc,char **argv){
     }
     cJSON *reply=desk_music_exchange(&d,song);CHECK(reply&&dj_bool(reply,"hasLyrics",0));
     CHECK(dj_bool(reply,"meter",0));
+    cJSON *meta=desk_music_snapshot(&d);
+    CHECK(!strcmp(dj_str(meta,"album",""),"播放测试")&&!strcmp(dj_str(meta,"lyricsSource",""),"local"));
+    CHECK(!strcmp(dj_str(meta,"source",""),"QQ 音乐"));cJSON_Delete(meta);
     if(fixture){CHECK(dj_num(reply,"coverRev",0)==18);cJSON_DeleteItemFromObject(song,"cover");}
-    cJSON_Delete(reply);cJSON_DeleteItemFromObject(song,"lrc");
+    cJSON_Delete(reply);cJSON *sheet=cJSON_DetachItemFromObject(song,"lrc");CHECK(sheet);
     CHECK(desk_render(&d,err));image(&d,out,"music");CHECK(find_id(d.frame,"nodes","word-3-tr"));
     const cJSON *left=find_id(d.frame,"nodes","level-L"),*right=find_id(d.frame,"nodes","level-R");
     CHECK(left&&right&&strstr(dj_str(find_id(d.frame,"nodes","status"),"text",""),"320 kbps"));
@@ -88,7 +123,47 @@ int main(int argc,char **argv){
     CHECK(dj_num(after,"fullFrames",0)==dj_num(before,"fullFrames",-1));
     CHECK(dj_num(after,"partialFrames",0)>dj_num(before,"partialFrames",0));
     cJSON_Delete(before);cJSON_Delete(after);
-    tap(&d,"large",.5);image(&d,out,"lyrics");CHECK(find_id(d.frame,"nodes","word-3-tr"));
+    check_roll(&d,song,"word-3");
+    d.focused=0;CHECK(desk_render(&d,err));
+    check_roll(&d,song,"home-music-lyric");
+    d.focused=1;dj_set(d.settings,"activeCardId",cJSON_CreateString("clock"));desk_music_poll(&d);
+    CHECK(!desk_music_remote(&d)&&desk_music_metadata(&d)&&!desk_music_ready(&d));
+    CHECK(!desk_music_exchange(&d,song));
+    dj_set(song,"metadataWhileHidden",cJSON_CreateTrue());dj_set(song,"capture",cJSON_CreateTrue());
+    dj_set(song,"outputTicket",cJSON_CreateNumber(79));dj_set(song,"speakerAllowed",cJSON_CreateTrue());
+    dj_set(song,"playing",cJSON_CreateFalse());reply=desk_music_exchange(&d,song);
+    CHECK(reply&&!dj_bool(reply,"visible",1)&&!dj_bool(reply,"meter",1)&&!dj_bool(reply,"speaker",1));
+    CHECK(!dj_num(reply,"outputTicket",1)&&!desk_music_ready(&d));cJSON_Delete(reply);
+    d.display.standby=1;CHECK(!desk_music_exchange(&d,song));d.display.standby=0;
+    dj_set(d.settings,"activeCardId",cJSON_CreateString("music"));desk_music_poll(&d);
+    v=desk_music_snapshot(&d);CHECK(dj_bool(v,"connected",0)&&!dj_bool(v,"playing",1)&&!dj_get(v,"cueRevision"));
+    CHECK(!strcmp(dj_str(v,"title",""),dj_str(song,"title","")));cJSON_Delete(v);
+    /* Opt-in because this intentionally waits through a real heartbeat timeout. */
+    if(getenv("DSC_TEST_MUSIC_EXPIRY")){
+        desk_sleep(1300);desk_music_poll(&d);v=desk_music_snapshot(&d);
+        CHECK(dj_bool(v,"connected",0)&&!dj_bool(v,"playing",1)&&!strcmp(dj_str(v,"title",""),dj_str(song,"title","")));cJSON_Delete(v);
+        desk_sleep(4850);desk_music_poll(&d);v=desk_music_snapshot(&d);
+        CHECK(!dj_bool(v,"connected",1)&&!*dj_str(v,"title","")&&!dj_bool(v,"toggle",1)&&!dj_get(v,"cueRevision"));cJSON_Delete(v);
+        CHECK(desk_render(&d,err));CHECK(!find_id(d.frame,"actions","toggle"));
+        reply=desk_music_exchange(&d,song);CHECK(reply&&!dj_bool(reply,"hasLyrics",1));cJSON_Delete(reply);desk_music_poll(&d);
+        v=desk_music_snapshot(&d);CHECK(dj_bool(v,"connected",0)&&!dj_bool(v,"playing",1)&&!strcmp(dj_str(v,"title",""),dj_str(song,"title","")));cJSON_Delete(v);
+        CHECK(desk_render(&d,err));CHECK(find_id(d.frame,"actions","toggle"));
+        /* The sender resends the sheet only after hasLyrics becomes false. */
+        cJSON_AddItemReferenceToObject(song,"lrc",sheet);
+        reply=desk_music_exchange(&d,song);CHECK(reply&&dj_bool(reply,"hasLyrics",0));cJSON_Delete(reply);
+        cJSON_DeleteItemFromObject(song,"lrc");
+        CHECK(desk_render(&d,err));CHECK(find_id(d.frame,"nodes","word-3-tr"));
+    }
+    cJSON_Delete(sheet);
+    cJSON_DeleteItemFromObject(song,"capture");cJSON_DeleteItemFromObject(song,"speakerAllowed");
+    cJSON_DeleteItemFromObject(song,"outputTicket");dj_set(song,"playing",cJSON_CreateTrue());
+    dj_set(song,"positionMs",cJSON_CreateNumber(95750));
+    reply=desk_music_exchange(&d,song);CHECK(reply);cJSON_Delete(reply);
+    unsigned wait=desk_music_interval(&d,desk_find(&d,"music"));CHECK(wait>0&&wait<=250);
+    dj_set(song,"positionMs",cJSON_CreateNumber(87000));
+    reply=desk_music_exchange(&d,song);CHECK(reply);cJSON_Delete(reply);
+    CHECK(desk_render(&d,err));tap(&d,"large",.5);image(&d,out,"lyrics");CHECK(find_id(d.frame,"nodes","word-3-tr"));
+    check_roll(&d,song,"word-3");
     tap(&d,"cue-96000",.5);reply=desk_music_exchange(&d,song);CHECK(reply&&dj_num(reply,"ms",0)==96000);cJSON_Delete(reply);
     reply=desk_music_exchange(&d,song);CHECK(reply&&!dj_get(reply,"action"));cJSON_Delete(reply);
     tap(&d,"large",.5);tap(&d,"seek",.25);reply=desk_music_exchange(&d,song);CHECK(reply&&dj_num(reply,"ms",0)==55250);cJSON_Delete(reply);
@@ -154,7 +229,8 @@ int main(int argc,char **argv){
     CHECK(desk_music_receive(&d,packet,sizeof packet));
     dj_set(pc,"outputTicket",cJSON_CreateNumber(2));reply=desk_music_exchange(&d,pc);CHECK(reply);cJSON_Delete(reply);
     CHECK(!desk_music_receive(&d,packet,sizeof packet));packet[4]=2;
-    d.settings_ui=1;CHECK(!desk_music_ready(&d)&&!desk_music_receive(&d,packet,sizeof packet));d.settings_ui=0;
+    int settings_open=1;d.settings_ui=&settings_open;
+    CHECK(!desk_music_ready(&d)&&!desk_music_receive(&d,packet,sizeof packet));d.settings_ui=NULL;
     CHECK(desk_music_receive(&d,packet,sizeof packet));
     d.focused=0;CHECK(desk_render(&d,err)&&desk_music_ready(&d));
     before=desk_renderer_status(&d);

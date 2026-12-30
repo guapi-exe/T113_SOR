@@ -58,7 +58,71 @@ static void test_cache(void){
     REQUIRE(!unlinkat(fd,"link.tmp",0));REQUIRE(!unlinkat(fd,"hard.tmp",0));close(fd);REQUIRE(!rmdir(folder));
 }
 #endif
-int main(void){
+static void test_agent_tasks(void){
+    static Desk test;
+    test.settings=desk_default_settings();
+    test.card_count=1;DeskCard *c=&test.cards[0];strcpy(c->id,"ai-tasks");c->builtin=1;
+    cJSON *v=dj_parse("{\"status\":\"ok\",\"sources\":[\"Codex\"],\"now\":42,\"items\":[{\"id\":\"1234567890abcdef\",\"agent\":\"Codex\",\"title\":\"build\",\"phase\":\"input\",\"step\":\"waiting\",\"start\":37,\"changed\":41,\"last\":42}]}");
+    REQUIRE(v&&!task_snapshot(&test,v,1000));
+    c->enabled=1;c->builtin=0;REQUIRE(!task_snapshot(&test,v,1000));
+    c->builtin=1;REQUIRE(task_snapshot(&test,v,1200));
+    cJSON_AddStringToObject(cJSON_GetArrayItem(dj_get(v,"items"),0),"prompt","blocked");
+    REQUIRE(!task_snapshot(&test,v,1300)&&test.agent_tasks_at==1200);
+    cJSON_Delete(v);
+    v=dj_parse("{\"title\":\"AI\",\"message\":\"Codex\",\"eventId\":\"1111222233334444\",\"tone\":\"input\"}");
+    REQUIRE(task_notice(&test,v,5000)&&task_notice(&test,v,5010));
+    REQUIRE(test.notice_count==1&&test.notices[0].audible==DSC_TONE_INPUT);
+    dj_set(v,"eventId",cJSON_CreateString("1111222233334445"));dj_set(v,"tone",cJSON_CreateString("done"));
+    REQUIRE(!task_notice(&test,v,5200));REQUIRE(task_notice(&test,v,6100));
+    REQUIRE(test.notice_count==2&&test.notices[1].audible==DSC_TONE_DONE);
+    dj_set(test.settings,"quietNotifications",cJSON_CreateBool(1));
+    dj_set(v,"eventId",cJSON_CreateString("1111222233334446"));dj_set(v,"tone",cJSON_CreateString("error"));
+    REQUIRE(task_notice(&test,v,7500)&&test.notice_count==2&&test.history_count==3);
+    cJSON_Delete(v);cJSON_Delete(test.settings);cJSON_Delete(test.agent_tasks);
+}
+/* Exercise the packaged Lua (including sandbox restrictions) with a real card context. */
+static int task_has(const cJSON *scene,const char *key,const char *id){
+    const cJSON *n;cJSON_ArrayForEach(n,dj_get(scene,key))if(!strcmp(dj_str(n,"id",""),id))return 1;
+    return 0;
+}
+static cJSON *task_scene(Desk *d,DeskCard *card,const char *expected){
+    char error[DESK_ERR]={0};cJSON *ctx=desk_context(d,card);
+    dj_set(ctx,"surface",cJSON_CreateString(d->focused?"detail":"preview"));
+    cJSON *scene=desk_run_card(d,card,"render",ctx,NULL,error,NULL);cJSON_Delete(ctx);
+    if(!scene||!desk_scene_valid(scene,error)){fprintf(stderr,"task scene: %s\n",error);exit(1);}
+    REQUIRE(!strcmp(dj_str(scene,"dataStatus",""),expected));return scene;
+}
+static void task_select(Desk *d,DeskCard *card,const char *id){
+    char err[DESK_ERR]={0};cJSON *v=cJSON_CreateObject();cJSON_AddStringToObject(v,"type","action");cJSON_AddStringToObject(v,"id",id);
+    int ok=desk_card_event(d,card,v,err);cJSON_Delete(v);if(!ok)fprintf(stderr,"action %s: %s\n",id,err);REQUIRE(ok);
+}
+static void test_task_card(const char *cards,const char *dir){
+    static Desk d;char error[DESK_ERR]={0},path[DESK_PATH];desk_mkdir(dir);
+    snprintf(path,sizeof(path),"%s/tasks-%llu",dir,(unsigned long long)desk_millis());
+    REQUIRE(desk_init(&d,cards,path,error));DeskCard *c=desk_find(&d,"ai-tasks");REQUIRE(c&&c->builtin&&c->enabled);
+    d.width=1024;d.height=768;d.home.enabled=1;d.focused=0;
+    cJSON *scene=task_scene(&d,c,"offline");REQUIRE(task_has(scene,"nodes","empty"));cJSON_Delete(scene);
+    cJSON *v=dj_parse("{\"status\":\"ok\",\"sources\":[\"Codex\"],\"now\":42,\"items\":["
+        "{\"id\":\"1234567890abcdef\",\"agent\":\"Codex\",\"title\":\"build\",\"phase\":\"input\",\"step\":\"waiting\",\"start\":37,\"changed\":41,\"last\":42},"
+        "{\"id\":\"1111222233334444\",\"agent\":\"Codex\",\"title\":\"test\",\"phase\":\"done\",\"step\":\"done\",\"start\":30,\"changed\":36,\"last\":36}]}");
+    REQUIRE(task_snapshot(&d,v,desk_millis()));cJSON_Delete(v);
+    cJSON *ctx=desk_context(&d,desk_find(&d,"clock"));REQUIRE(!dj_get(ctx,"agentTasks"));cJSON_Delete(ctx);
+    scene=task_scene(&d,c,"ready");REQUIRE(task_has(scene,"nodes","metric-num-2"));cJSON_Delete(scene);
+    d.focused=1;task_select(&d,c,"tab-2");scene=task_scene(&d,c,"ready");
+    REQUIRE(task_has(scene,"actions","job-1234567890abcdef")&&!task_has(scene,"actions","job-1111222233334444"));cJSON_Delete(scene);
+    task_select(&d,c,"job-1234567890abcdef");scene=task_scene(&d,c,"ready");
+    REQUIRE(task_has(scene,"nodes","hint")&&task_has(scene,"actions","dismiss"));cJSON_Delete(scene);
+    d.agent_tasks_at=desk_millis()-30000;scene=task_scene(&d,c,"cached");REQUIRE(!task_has(scene,"nodes","hint"));cJSON_Delete(scene);
+    d.agent_tasks_at=desk_millis()-80000;scene=task_scene(&d,c,"stale");
+    int marked=0;const cJSON *n;cJSON_ArrayForEach(n,dj_get(scene,"nodes"))if(!strcmp(dj_str(n,"text",""),"已过期"))marked=1;
+    REQUIRE(marked&&!task_has(scene,"nodes","hint"));cJSON_Delete(scene);
+    task_select(&d,c,"dismiss");task_select(&d,c,"group-4");scene=task_scene(&d,c,"stale");
+    REQUIRE(task_has(scene,"actions","job-1111222233334444")&&!task_has(scene,"actions","job-1234567890abcdef"));cJSON_Delete(scene);
+    d.agent_tasks_at=desk_millis()-601000;desk_tick(&d);REQUIRE(!d.agent_tasks);cJSON_Delete(task_scene(&d,c,"offline"));desk_close(&d);
+}
+int main(int argc,char **argv){
+    if(argc==3)test_task_card(argv[1],argv[2]);
+    test_agent_tasks();
     static Desk d;const char *a="desktop-session-one",*b="desktop-session-two";
     d.settings=desk_default_settings();d.display.state=DESK_DISPLAY_ACTIVE;
     d.home.pressed=1;REQUIRE(request(&d,"enter",a)==409);d.home.pressed=0;

@@ -37,6 +37,11 @@ void desk_card_open(Desk *d,DeskCard *c){
         const cJSON *opts=dj_get(k,"options");
         for(cJSON *v=opts?opts->child:NULL;v;v=v->next)if(cJSON_IsString(v)&&!strcmp(v->valuestring,section)){
             dj_set(c->state,"section",cJSON_CreateString(section));
+            if(!strcmp(c->id,"ai-tasks")){
+                cJSON_DeleteItemFromObjectCaseSensitive(c->state,"selected");
+                cJSON_DeleteItemFromObjectCaseSensitive(c->state,"tab");
+                dj_set(c->state,"page",cJSON_CreateNumber(1));
+            }
             if(!strcmp(c->id,"notes")){
                 cJSON_DeleteItemFromObjectCaseSensitive(c->state,"selected");
                 dj_set(c->state,"listPage",cJSON_CreateNumber(1));

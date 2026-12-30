@@ -107,7 +107,7 @@ typedef struct {
     RasterNode *nodes;
     unsigned node_count;
     uint64_t layout,weather_pixels;
-    int live_plot;
+    int live_plot,has_music;unsigned music_epoch;
     unsigned count;
     uint64_t saved,used,widget_generation,key;
 } RasterPage;
@@ -173,6 +173,8 @@ typedef struct Renderer {
     SparkBank plots;
     struct MusicPlot *music_plots;
     uint64_t music_due,music_last;
+    struct LyricRoll *lyrics;
+    unsigned lyric_rolls,lyric_frames,lyric_gap,music_epoch,painted_music_epoch;
     IconImage *icons;
     lv_obj_t *terminal_drawer,*lane,*lane_bar;
     int lane_flat;
@@ -797,7 +799,7 @@ static DeskDragPreview grid_neighbors(Renderer *r,const cJSON *frame,uint64_t no
         v.control=0; /* A touch preview never borrows a wheel focus ring. */
         snprintf(v.card,sizeof(v.card),"@grid:%d",(index+step+pages)%pages);
         RasterPage *page=find_raster(r,v);
-        if(page&&now>=page->saved&&now-page->saved<=HOME_PREVIEW_MS)
+        if(page&&(!page->has_music||page->music_epoch==r->music_epoch)&&now>=page->saved&&now-page->saved<=HOME_PREVIEW_MS)
             result.side[i]=(DeskDragPage){page->runs,page->count,page->key};
     }
     return result;
@@ -1091,6 +1093,13 @@ static void remember_raster_nodes(Renderer *r,RasterPage *page){
     const cJSON *nodes=dj_get(scene,"nodes");
     unsigned n=(unsigned)cJSON_GetArraySize(nodes);
     if(!n||n>256)return;
+    /* A grid page need not have music as its selected card. Mark it from
+     * its actual widgets, even if the node-index allocation fails. */
+    for(const cJSON *v=nodes->child;v;v=v->next){
+        if(!strcmp(dj_str(v,"id",""),"home-music-song")||!strcmp(page->view.card,"music")){
+            page->has_music=1;page->music_epoch=r->painted_music_epoch;break;
+        }
+    }
     page->nodes=calloc(n,sizeof(*page->nodes));if(!page->nodes)return;
     page->node_count=n;page->layout=raster_layout(scene);
     unsigned i=0;
@@ -1123,13 +1132,13 @@ static void unpack_raster(Renderer *r,const RasterPage *page){
     }
 }
 static void save_raster(Renderer *r,ViewState v,uint64_t now){
-    if(r->lane||r->toast||r->plots.running||r->digits.count)return;
+    if(r->lane||r->toast||r->plots.running||r->digits.count||r->lyrics||(r->ui_pending&UI_MUSIC))return;
     if(!r->shadow||r->pending_native||r->pet_visible||r->dock.running||r->ring.running||!cacheable(v))return;
     RasterPage *slot=find_raster(r,v);
     if(slot&&slot->widget_generation==r->widget_generation){
         slot->saved=slot->used=now;return;
     }
-    if(slot&&now-slot->saved<1500)return;
+    if(slot&&(!slot->has_music||slot->music_epoch==r->music_epoch)&&now-slot->saved<1500)return;
     size_t pixels=(size_t)r->physical_width*r->physical_height;
     unsigned count=0,capacity=4096;
     uint32_t *runs=malloc(capacity*sizeof(*runs));
@@ -1178,7 +1187,7 @@ static void save_raster(Renderer *r,ViewState v,uint64_t now){
 static int show_raster(Renderer *r,ViewState v,uint64_t now){
     if(!r->shadow||r->pet_visible||!cacheable(v))return 0;
     RasterPage *page=find_raster(r,v);
-    if(!page)return 0;
+    if(!page||(page->has_music&&page->music_epoch!=r->music_epoch))return 0;
     uint64_t age=now-page->saved;
     /* Reuse only a short absence we can bridge with the retained samples. */
     if(age>(page->live_plot?6000:v.focus?LIVE_PREVIEW_MS:HOME_PREVIEW_MS))return 0;
@@ -1196,6 +1205,10 @@ static void clear_saved_decks(Renderer *r){
         if(deck->root)lv_obj_del(deck->root);
         cJSON_Delete(deck->nodes);free(deck->spans);*deck=(SavedDeck){0};
     }
+}
+/* Don't free raster memory possibly in use by a touch transition. */
+void desk_renderer_music_changed(Desk *d){
+    Renderer *r=d->renderer;if(r)r->music_epoch++;
 }
 void desk_renderer_forget_pages(Desk *d){
     Renderer *r=d->renderer;if(!r)return;
@@ -1724,7 +1737,7 @@ static void notification_overlay(Desk *d,Renderer *r,uint64_t now){
         r->toast_progress=rectangle(r->toast,pad,coordinate(78*scale),w-2*pad,coordinate(3*scale),color(light?"#4D8874":"#9ACAAD"),2,255);
         if(!d->notice_start){
             d->notice_start=now;
-            if(d->notices[d->notice_head].audible)desk_clock_notification_sound(d->clock);
+            if(d->notices[d->notice_head].audible)desk_clock_notification_tone(d->clock,d->notices[d->notice_head].audible);
         }
     }
     unsigned age=(unsigned)(now-d->notice_start);
@@ -1737,6 +1750,7 @@ static void notification_overlay(Desk *d,Renderer *r,uint64_t now){
     r->ui_pending|=UI_TOAST;
 }
 #include "digit_roll.h"
+#include "music_lyrics.inc"
 static void music_advance(Desk *d,Renderer *r,uint64_t now);
 static void resume_data_motion(Renderer *r,uint64_t now);
 static int spark_advance(Renderer *r,uint64_t now,uint64_t sample,int hz,int synced);
@@ -1767,12 +1781,13 @@ static void ui_present(Renderer *r,uint64_t now){
 unsigned desk_renderer_wait_ms(const Desk *d,unsigned ceiling){
     const Renderer *r=d->renderer;
     if(r&&r->active&&(d->scroll.dirty||d->scroll.coasting))return ceiling>3?3:ceiling;
-    if(!r||(!r->digits.count&&!r->plots.running&&!r->music_last)||!r->active||r->pending_native||r->queued||
+    if(!r||(!r->digits.count&&!r->plots.running&&!r->music_last&&!r->lyrics)||!r->active||r->pending_native||r->queued||
        r->staging||d->home.pressed||d->display.state!=DESK_DISPLAY_ACTIVE)return ceiling;
     uint64_t now=desk_millis(),due=now+ceiling;
     if(r->digits.count&&r->digits.next<due)due=r->digits.next;
     if(r->plots.running&&r->plots.next<due)due=r->plots.next;
     if(r->music_last&&r->music_due<due)due=r->music_due;
+    if(r->lyrics&&r->lyrics->due<due)due=r->lyrics->due;
     return due>now?(unsigned)(due-now):1;
 }
 void desk_renderer_poll(Desk *d){
@@ -1789,7 +1804,7 @@ void desk_renderer_poll(Desk *d){
 #ifdef DESK_WITH_G2D
     if(r->g2d){
         int glowing=d->clock_notice_visible&&r->active&&!r->rotation&&r->motion.view.notice&&r->motion.kind==STILL&&!r->queued;
-        int data_live=(r->plots.running||r->digits.count||r->music_last)&&r->active&&!r->pending_native&&d->display.state==DESK_DISPLAY_ACTIVE;
+        int data_live=(r->plots.running||r->digits.count||r->music_last||r->lyrics)&&r->active&&!r->pending_native&&d->display.state==DESK_DISPLAY_ACTIVE;
         int local=(r->cue.layer&&r->cue.next!=UINT64_MAX)||d->scroll.dirty||d->scroll.coasting||data_live||r->ring.running||r->dock.running||selectors_running(r)||glowing||d->notice_start;
         if(!r->motion.dragging&&r->motion.kind==STILL)
             tick=desk_g2d_ui_tick(r->g2d,local,now,&sample);
@@ -1837,10 +1852,11 @@ void desk_renderer_poll(Desk *d){
         lv_tick_inc((uint32_t)(elapsed>1000?1000:elapsed));r->last_poll=now;
     }
     int music_due=r->music_plots&&now>=r->music_due;
-    if(tick&&r->motion.kind==STILL&&!r->motion.dragging&&(r->plots.running||r->digits.count||music_due)&&
+    if(tick&&r->motion.kind==STILL&&!r->motion.dragging&&(r->plots.running||r->digits.count||music_due||r->lyrics)&&
        !r->pending_native&&!r->queued&&!r->staging&&!d->home.pressed){
         int hz=(int)dj_num(d->settings,"fpsLimit",60);
         if(music_due)music_advance(d,r,now);
+        if(lyric_advance(r,sample,hz,tick>0))r->ui_pending|=UI_MUSIC;
         if(digit_advance(&r->digits,sample,hz,tick>0,r->motion_style))r->ui_pending|=UI_DIGITS;
         if(r->plots.running)spark_advance(r,now,sample,hz,tick>0);
     }
@@ -1851,7 +1867,7 @@ void desk_renderer_poll(Desk *d){
         char error[DESK_ERR];r->data_refresh_pending=0;
         desk_renderer_forget_pages(d);desk_render(d,error);return;
     }
-    if(!r->digits.count&&!r->plots.running&&r->cache_due&&now>=r->cache_due&&!r->pending_native&&!d->home.pressed){
+    if(!r->lyrics&&!r->digits.count&&!r->plots.running&&r->cache_due&&now>=r->cache_due&&!r->pending_native&&!d->home.pressed){
         r->cache_due=0;save_raster(r,r->motion.view,now);
     }
     if(r->pending_native&&r->refine_due&&now>=r->refine_due&&!d->home.pressed&&d->frame&&
@@ -1874,7 +1890,7 @@ void desk_renderer_poll(Desk *d){
         present_staged(r);r->rebase=NULL;
     }
 #ifdef DESK_WITH_G2D
-    if(r->g2d&&!r->digits.count&&!r->plots.running&&!d->home.pressed&&!d->focused&&!r->queued&&!r->motion.view.panel&&
+    if(r->g2d&&!r->lyrics&&!r->digits.count&&!r->plots.running&&!d->home.pressed&&!d->focused&&!r->queued&&!r->motion.view.panel&&
        !r->motion.view.dock&&r->motion.valid&&!strncmp(r->motion.view.card,"@grid:",6)&&
        now>=r->warm_due&&now>=r->last_navigation+80&&d->frame){
         r->warm_due=now+60;
@@ -2107,7 +2123,7 @@ static void node(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n){
         lv_label_set_long_mode(obj,d->pocket?LV_LABEL_LONG_DOT:LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_font(obj,font,0);lv_obj_set_style_text_color(obj,fg,0);lv_obj_set_style_text_opa(obj,opacity,0);
         lv_obj_set_style_text_align(obj,!strcmp(dj_str(n,"align","left"),"center")?LV_TEXT_ALIGN_CENTER:!strcmp(dj_str(n,"align","left"),"right")?LV_TEXT_ALIGN_RIGHT:LV_TEXT_ALIGN_LEFT,0);
-        const char *old=digit_previous(d,r,n);
+        const char *old=lyric_slot(n)>=0?NULL:digit_previous(d,r,n);
         if(old)digit_update(d,r,obj,n,w,old);else lv_label_set_text(obj,text);
         return;
     }
@@ -2148,6 +2164,7 @@ static void node(Desk *d,Renderer *r,lv_obj_t *screen,const cJSON *n){
 /* Reuse widgets when only their values change. Validate the entire scene
  * before mutating any widget, so a structural change gets one clean rebuild. */
 static const char *dynamic_field(const cJSON *n){
+    if(lyric_slot(n)>=0)return "music-cue";
     if(dj_get(n,"cardPhoto"))return NULL;
     const char *type=dj_str(n,"type","");
     if(!strcmp(type,"rect")&&(dj_bool(n,"pocketArt",0)||media_node(n)))return "revision";
@@ -2157,7 +2174,7 @@ static const char *dynamic_field(const cJSON *n){
     if(!strcmp(type,"heatmap")||!strcmp(type,"usage-chart"))return "dense";
     return !strcmp(type,"text")?"text":(!strcmp(type,"rect")||!strcmp(type,"icon"))?"color":!strcmp(type,"progress")?"value":!strcmp(type,"bars")?"values":!strcmp(type,"sparkline")?"plot":NULL;
 }
-static int skip_dynamic(const char *field,const char *key){return field&&(!strcmp(field,key)||(!strcmp(field,"terminal-cells")&&(!strcmp(key,"revision")||!strcmp(key,"text")))||(!strcmp(field,"dense")&&(!strcmp(key,"values")||!strcmp(key,"series")))||(!strcmp(field,"plot")&&(!strcmp(key,"values")||!strcmp(key,"xValues")||!strcmp(key,"rangeMin")||!strcmp(key,"rangeMax")))||(!strcmp(field,"dock-focus")&&(!strcmp(key,"x")||!strcmp(key,"width")||!strcmp(key,"opacity")))||(!strcmp(field,"selection-motion")&&(!strcmp(key,"x")||!strcmp(key,"y")||!strcmp(key,"width")||!strcmp(key,"height")||!strcmp(key,"opacity")||!strcmp(key,"color")||!strcmp(key,"radius"))));}
+static int skip_dynamic(const char *field,const char *key){return field&&(!strcmp(field,key)||((!strcmp(field,"terminal-cells")||!strcmp(field,"music-cue"))&&(!strcmp(key,"revision")||!strcmp(key,"text")))||(!strcmp(field,"dense")&&(!strcmp(key,"values")||!strcmp(key,"series")))||(!strcmp(field,"plot")&&(!strcmp(key,"values")||!strcmp(key,"xValues")||!strcmp(key,"rangeMin")||!strcmp(key,"rangeMax")))||(!strcmp(field,"dock-focus")&&(!strcmp(key,"x")||!strcmp(key,"width")||!strcmp(key,"opacity")))||(!strcmp(field,"selection-motion")&&(!strcmp(key,"x")||!strcmp(key,"y")||!strcmp(key,"width")||!strcmp(key,"height")||!strcmp(key,"opacity")||!strcmp(key,"color")||!strcmp(key,"radius"))));}
 static int same_except(const cJSON *a,const cJSON *b,const char *field){
     const cJSON *left=a->child,*right=b->child;
     while(left&&right&&!strcmp(left->string,right->string)){
@@ -2204,7 +2221,11 @@ static void update_value(Desk *d,Renderer *r,lv_obj_t *screen,unsigned slot,cons
         TerminalRow *row=lv_obj_get_user_data(obj);
         if(row){desk_screen_terminal_row(d,(int)dj_num(n,"terminalRow",-1),row->cells);lv_obj_invalidate(obj);}
     }
-    else if(!strcmp(type,"text"))digit_update(d,r,lv_obj_get_child(screen,(int)first),n,w,NULL);
+    else if(!strcmp(type,"text")){
+        lv_obj_t *label=lv_obj_get_child(screen,(int)first);
+        if(lyric_slot(n)>=0)lv_label_set_text(label,dj_str(n,"text",""));
+        else digit_update(d,r,label,n,w,NULL);
+    }
     else if(!strcmp(type,"icon"))lv_obj_set_style_img_recolor(lv_obj_get_child(screen,(int)first),color(dj_str(n,"color","#F4F4F5")),0);
     else if(music_channel(n)){
         if(r->spans[slot].count)music_plot_update(d,r,lv_obj_get_child(screen,(int)first),n);
@@ -2445,7 +2466,8 @@ static int weather_damage(Renderer *r,const cJSON *scene){
 /* The LCD already shows the complete cached frame. Recreating LVGL objects
  * can invalidate their whole parents, even when every pixel is unchanged.
  * Account for both old and new bounds before replacing that damage list. */
-static void refresh_widgets(Renderer *r,const cJSON *scene){
+static void refresh_widgets(Desk *d,Renderer *r,const cJSON *scene){
+    lyric_begin(d,r,scene);
     RasterPage *source=r->rebase;
     if(!source){if(!weather_damage(r,scene))lv_refr_now(r->display);return;}
     lv_obj_update_layout(lv_disp_get_scr_act(r->display));
@@ -2476,7 +2498,9 @@ static void remember_frame(Renderer *r,const cJSON *scene,uint64_t start){
      * An existing tween on an unrelated plot keeps its own deadline. */
     SparkBank *bank=&r->plots;
     uint64_t painted=desk_millis();
+    r->painted_music_epoch=r->music_epoch;
     start_new_digits(r,painted);
+    if(r->lyrics&&r->lyrics->start==UINT64_MAX)r->lyrics->start=r->lyrics->last=r->lyrics->due=painted;
     if(bank->running){
         int started=0;
         for(int i=0;i<bank->running;i++)if(bank->slots[i]->start==UINT64_MAX){
@@ -2612,6 +2636,9 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
         }
         r->queued_view=next;r->queued=1;return 1;
     }
+    if(r->lyrics&&!lyric_can_continue(d,r,scene)){
+        lyric_finish(r);r->ui_pending|=UI_MUSIC;
+    }
     rotation=desk_rotation(d);
     status=!d->clock_notice_visible&&d->display.state==DESK_DISPLAY_ACTIVE&&
         (!d->focused||cJSON_GetArraySize(dj_get(scene,"actions"))==0)&&
@@ -2640,7 +2667,7 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     if(!canvas_changed&&rotation==r->previous_rotation&&d->focused==r->previous_focus&&status==r->previous_status){
         int changes=sync_home(d,r,scene);
         if(changes>=0){
-            if(changes||r->rebase){if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(r,scene);r->partial_frames++;remember_frame(r,scene,start);}
+            if(changes||r->rebase){if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(d,r,scene);r->partial_frames++;remember_frame(r,scene,start);}
             else{r->skipped_frames++;r->last_render_ms=desk_millis()-start;}
             ready_motion(r,prepared);return 1;
         }
@@ -2649,7 +2676,7 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
         const cJSON *old=dj_get(r->previous_scene,"nodes")->child;int changed=0;
         lv_disp_set_default(r->display);screen=lv_disp_get_scr_act(r->display);
         for(it=dj_get(scene,"nodes")->child,i=0;it;it=it->next,old=old->next,i++)if(!cJSON_Compare(old,it,1)){update_value(d,r,r->spans[i].parent,(unsigned)i,it);changed=1;}
-        if(changed||r->rebase){if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(r,scene);r->partial_frames++;remember_frame(r,scene,start);}
+        if(changed||r->rebase){if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(d,r,scene);r->partial_frames++;remember_frame(r,scene,start);}
         else{r->skipped_frames++;r->last_render_ms=desk_millis()-start;}
         ready_motion(r,prepared);return 1;
     }
@@ -2728,7 +2755,7 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     if(recycled&&r->lane&&r->lane_flat&&!r->plots.running&&!r->digits.count&&!selectors_running(r)){
         lv_obj_update_layout(screen);lane_expose(r,recycled,1);d->scroll.recycled++;
     }
-    if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(r,scene);
+    if(prepared)r->motion.paint_begin=desk_millis();refresh_widgets(d,r,scene);
 #ifdef DESK_WITH_G2D
     if(r->boot_pending){
         r->boot_pending=0;
@@ -2750,6 +2777,10 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     Motion *m=&r->motion;const char *names[]={"none","page","sheet","selection","detail","screensaver","resume","snap","content"};
     cJSON_AddNumberToObject(v,"pageFlips",r->presents);
     cJSON *plots=cJSON_AddObjectToObject(v,"sparkMotion");
+    cJSON_AddBoolToObject(v,"lyricRolling",r->lyrics!=NULL);
+    cJSON_AddNumberToObject(v,"lyricRolls",r->lyric_rolls);
+    cJSON_AddNumberToObject(v,"lastLyricFrames",r->lyric_frames);
+    cJSON_AddNumberToObject(v,"lastLyricGapMs",r->lyric_gap);
     cJSON_AddNumberToObject(v,"rollingLabels",r->digits.count);
     cJSON_AddNumberToObject(plots,"active",r->plots.running);
     cJSON_AddNumberToObject(plots,"completed",r->plots.completed);
@@ -2851,7 +2882,7 @@ int desk_renderer_scene(Desk *d,const cJSON *scene,char *error){
     cJSON_AddNumberToObject(a,"lastMaxGapMs",(double)m->last_gap);cJSON_AddNumberToObject(a,"lastPreparationMs",(double)m->last_prepare);
     cJSON_AddBoolToObject(a,"fromPageCache",m->cache_hit);cJSON_AddBoolToObject(a,"independentCards",m->last_carousel);cJSON_AddNumberToObject(a,"maxComposeMs",m->compose_max);cJSON_AddNumberToObject(a,"meanComposeMs",m->last_steps?(double)m->compose_total/m->last_steps:0);cJSON_AddNumberToObject(a,"preparationFrames",m->lead_frames);cJSON_AddNumberToObject(a,"preparationMaxGapMs",m->lead_gap);cJSON_AddNumberToObject(a,"firstMotionMs",(double)m->last_feedback_ms);cJSON_AddNumberToObject(a,"snapshotMs",(double)m->setup_ms);cJSON_AddNumberToObject(a,"widgetsMs",(double)m->build_ms);cJSON_AddNumberToObject(a,"paintMs",(double)m->paint_ms);return v;}
 int desk_renderer_ppm(Desk *d,const char *path,char *error){Renderer *r=(Renderer*)d->renderer;FILE *file;size_t i,count;if(!r){snprintf(error,DESK_ERR,"Renderer unavailable");return 0;}file=fopen(path,"wb");if(!file){snprintf(error,DESK_ERR,"Cannot write image");return 0;}fprintf(file,"P6\n%d %d\n255\n",r->physical_width,r->physical_height);count=(size_t)r->physical_width*r->physical_height;for(i=0;i<count;i++){uint16_t p=r->pixels[i];unsigned char rgb[3]={(unsigned char)(((p>>11)&31)*255/31),(unsigned char)(((p>>5)&63)*255/63),(unsigned char)((p&31)*255/31)};if(fwrite(rgb,1,3,file)!=3){fclose(file);return 0;}}return fclose(file)==0;}
-void desk_renderer_close(Desk *d){Renderer *r=(Renderer*)d->renderer;int i;if(!r)return;desk_renderer_forget_pages(d);if(r->display)lv_disp_remove(r->display);
+void desk_renderer_close(Desk *d){Renderer *r=(Renderer*)d->renderer;int i;if(!r)return;lyric_finish(r);desk_renderer_forget_pages(d);if(r->display)lv_disp_remove(r->display);
     while(r->icons){
         IconImage *entry=r->icons;r->icons=entry->next;
         lv_img_cache_invalidate_src(entry->pixels);lv_img_buf_free(entry->pixels);free(entry);
@@ -2882,7 +2913,7 @@ int desk_renderer_activate(Desk *d,int active,char *error){Renderer *r=(Renderer
 #ifdef DESK_WITH_G2D
     if(r&&r->g2d&&!desk_g2d_activate(r->g2d,active)){snprintf(error,DESK_ERR,"Unable to transfer the G2D display layer");return 0;}
 #endif
-    if(r){forget_cue(r);r->ring.visible=r->ring.running=0;r->pending_drag=0;r->dock.running=0;for(int i=0;i<12;i++){r->selectors[i].running=0;r->selectors[i].valid=0;}r->queued=0;r->motion.dragging=r->motion.released=0;if(!active){end_motion(r,1);wall_release(r);}else if(!r->active)r->motion.resume=1;r->active=active;cJSON_Delete(r->previous_scene);r->previous_scene=NULL;}
+    if(r){lyric_finish(r);forget_cue(r);r->ring.visible=r->ring.running=0;r->pending_drag=0;r->dock.running=0;for(int i=0;i<12;i++){r->selectors[i].running=0;r->selectors[i].valid=0;}r->queued=0;r->motion.dragging=r->motion.released=0;if(!active){end_motion(r,1);wall_release(r);}else if(!r->active)r->motion.resume=1;r->active=active;cJSON_Delete(r->previous_scene);r->previous_scene=NULL;}
     if(!active&&r){desk_renderer_close(d);d->renderer_suspended=1;}
     return 1;
 }

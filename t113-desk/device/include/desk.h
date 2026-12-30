@@ -162,6 +162,10 @@ typedef struct Desk {
     int touch_navigation;
     DeskNotice notices[16], history[32];
     unsigned history_next,history_count,unread,notice_revision,notice_serial;
+    cJSON *agent_tasks;
+    uint64_t agent_tasks_at;
+    char agent_events[32][17];
+    unsigned agent_event_next;
     cJSON *computer;
     uint64_t computer_at;
     int computer_phase;

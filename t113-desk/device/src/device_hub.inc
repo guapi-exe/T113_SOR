@@ -1,4 +1,6 @@
 /* Management actions are scoped to the paired screen. No caller-supplied file paths. */
+#include "desk_clock.h"
+#include "task_hub.inc"
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -127,11 +129,12 @@ static void hub_tick(Desk *d,uint64_t now){
     }
 }
 static void hub_route(Desk *d,Client *c){
-    if(c->origin||strcmp(c->method,"POST")||!c->json_body||c->expected-c->header>2048){error_response(c,400,"Invalid device action");return;}
+    if(c->origin||strcmp(c->method,"POST")||!c->json_body||c->expected-c->header>8192){error_response(c,400,"Invalid device action");return;}
     cJSON *v=dj_parse(c->input+c->header),*result=NULL;
     if(!cJSON_IsObject(v)||strcmp(dj_str(v,"deviceId",""),desk_management_id())){cJSON_Delete(v);error_response(c,409,"Screen changed");return;}
     const char *op=dj_str(v,"action",""),*owner=dj_str(v,"owner",""),*mode=dj_str(v,"mode","");
     uint64_t now=desk_millis();int ok=0;
+    if(strcmp(op,"tasks")&&c->expected-c->header>2048){cJSON_Delete(v);error_response(c,400,"Device action too large");return;}
     if(!strcmp(op,"storage")||!strcmp(op,"clean")){
         if(strcmp(op,"clean")||(!d->maintenance_requested&&!d->pocket))result=hub_storage(d,!strcmp(op,"clean"));
     }else if(!strcmp(op,"games")){
@@ -143,11 +146,10 @@ static void hub_route(Desk *d,Client *c){
         /* Never interrupt an emulator, including a paused game. */
         char error[DESK_ERR]={0};
         ok=!d->pocket||(!desk_pocket_loaded(d)&&desk_pocket_close(d,0,error)&&desk_render(d,error));
+    }else if(!strcmp(op,"tasks")){
+        ok=task_snapshot(d,dj_get(v,"snapshot"),now);
     }else if(!strcmp(op,"notice")){
-        const char *title=dj_str(v,"title",""),*text=dj_str(v,"message","");
-        if(*title&&strlen(title)<80&&strlen(text)<256&&(!d->hub_notice_at||now-d->hub_notice_at>=800)){
-            desk_notify_from(d,DSC_MSG_PC,title,text,1);d->hub_notice_at=now;ok=1;
-        }
+        ok=task_notice(d,v,now);
     }else if(strlen(owner)>=16&&strlen(owner)<sizeof d->hub_owner){
         int resume=!strcmp(op,"resume")&&hub_resumable(d,now)&&!strcmp(d->hub_resume_owner,owner);
         if((resume||!strcmp(op,"enter"))&&hub_ready(d)&&!d->hub_deadline&&(!strcmp(mode,"wired")||!strcmp(mode,"wireless"))){

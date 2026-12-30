@@ -52,7 +52,7 @@ static void record_notice(Desk *d,unsigned source,const char *title,const char *
     copy_notice(n.title,sizeof(n.title),title);copy_notice(n.message,sizeof(n.message),message);
     if(d->history_count){
         DeskNotice *last=&d->history[(d->history_next-1)%32];
-        if(last->source==source&&!last->seen&&n.received-last->received<30000&&!strcmp(last->title,n.title)&&!strcmp(last->message,n.message)){
+        if(audible<=DSC_TONE_NOTICE&&last->source==source&&!last->seen&&n.received-last->received<30000&&!strcmp(last->title,n.title)&&!strcmp(last->message,n.message)){
             if(last->repeats<999)last->repeats++;
             last->at=n.at;last->received=n.received;d->notice_revision++;return;
         }

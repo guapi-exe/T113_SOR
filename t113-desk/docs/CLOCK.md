@@ -28,11 +28,17 @@
 
 ## 提醒声音
 
-Linux 构建启用 `DESK_WITH_ALSA` 时，默认后端只启动当前可执行文件的固定内部参数：内置音为 `--clock-tone beep|chime VOLUME`，自定义音为 `--clock-tone-file custom-SHA256 VOLUME STATE_DIRECTORY`。主入口在普通初始化前分发固定 helper；不使用 shell，也不接受调用者指定的音频路径或外部命令。声音生成和文件播放在短生命周期子进程中完成，设备主循环只进行非阻塞 `waitpid` 和有界期限管理。自定义文件播放完后间隔约 700 ms 再次播放，所有提醒合计最多一个播放进程；静音或音量 0 不启动播放。
+Linux 构建启用 `DESK_WITH_ALSA` 时，默认后端只启动当前可执行文件的固定内部参数：内置音为 `--clock-tone beep|chime|notification|agent-done|agent-input|agent-error VOLUME`，自定义音为 `--clock-tone-file custom-SHA256 VOLUME STATE_DIRECTORY`。主入口在普通初始化前分发固定 helper；不使用 shell，也不接受调用者指定的音频路径或外部命令。声音生成和文件播放在短生命周期子进程中完成，设备主循环只进行非阻塞 `waitpid` 和有界期限管理。自定义文件播放完后间隔约 700 ms 再次播放，所有提醒合计最多一个播放进程；静音或音量 0 不启动播放。
 
 固定 PCM 路径为 `hw:0,0`（禁用软件重采样，非阻塞 drain 仅调用一次后等待完成状态）、48 kHz、S16_LE、双声道。beep/chime 都是内部合成的短波形，带包络和起始静音以避免爆音。闹钟拥有独立音量：取得播放 PCM 后，临时设置实板已验证的 DAC=159、Headphone=7、digital=61，再按闹钟音量缩放 PCM 幅度并开启 Headphone/HpSpeaker。结束或按键关闭时恢复此前门控及媒体音量；如果控制值在播放期间被用户改为其他值，保留用户的新值。闹钟静音或音量 0 不启用声音通路。服务不运行历史 `audio.sh init`，因此不会改动麦克风参数。默认 `soundAvailable` 只有在启用声音且可访问实际播放设备时为真；ALSA 打开或播放失败会保留画面提醒并报告 warning。
 
 自定义 `DeskClockSoundFn` 必须立即返回；测试用它记录调用，不产生声音。历史扬声器验证记录位于工程外层 `output/t113-audio-20261204/test-results.json`。新增音效库和提醒光效的实机验证位于 `output/dsc-alarm-glow-20261207`。2026-12-07 实听发现媒体 DAC=0 导致无声，独立闹钟音量修正后，用户确认 50% 钟声可听，按下实体滚轮后声音与光效同时结束。音效文件内容不同，实际响度仍会有差异。
+
+## 本地内置音效包
+
+在本项目的 `t113-desk` 目录运行 `python tools/pack_desk_tones.py "E:\音效" --ffmpeg ffmpeg`，然后重编屏端主程序。音源在「通知音效」和「闹钟」两个子目录，匹配规则见脚本的 `TONES`。每个匹配项只保留一个 MP3。脚本把声音转换为 16 kHz 单声道 μ-law，限制峰值并对首尾做短淡入淡出。生成的 `device/src/dsc_user_tones.h` 只用于本地构建，音频文件和数据头均不随公开源码分发。没有该头文件时使用原来的内置音色。
+
+「钟声」用于新闹钟，原有的「提示音」、静音和自定义声音仍可单独选择。AI 任务按等待输入／授权、完成、失败区分提示音，使用与普通通知相同的免打扰与音频仲裁。相同事件编号不重复播报。桌面客户端需要保持运行，实际任务和授权操作仍在对应的工具中处理。
 
 ## 自定义音效
 

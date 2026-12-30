@@ -164,7 +164,7 @@ static int load_installed(const char *name,void *arg){
     if(dj_bool(p,"deleted",0)){cJSON_Delete(p);return 1;}
     if(card_from_package(&c,p,error)&&!strcmp(c.id,name)){
         old=desk_find(d,name);
-        if(!strcmp(name,"printers")||!strcmp(name,"pc-monitor")||!strcmp(name,"weather")||!strcmp(name,"pocket")||!strcmp(name,"music")||desk_links_card(name)){
+        if(!strcmp(name,"printers")||!strcmp(name,"ai-tasks")||!strcmp(name,"pc-monitor")||!strcmp(name,"weather")||!strcmp(name,"pocket")||!strcmp(name,"music")||desk_links_card(name)){
             /* Privileged inputs belong only to the shipped code. Preserve
              * enabled state and settings without reviving an untrusted source. */
             if(old&&old->builtin){old->enabled=c.enabled;restore_preferences(old,c.settings);}
@@ -340,7 +340,7 @@ int desk_install(Desk *d,const char *id,const cJSON *package,char *error){
     if(strcmp(candidate.id,id)){free_card(&candidate);snprintf(error,DESK_ERR,"Manifest id does not match URL");return 0;}
     old=desk_find(d,id);if(!old&&d->card_count>=DESK_MAX_CARDS){free_card(&candidate);snprintf(error,DESK_ERR,"Card count limit reached");return 0;}
     if(old&&old->builtin)upgrade_touch_card(d,&candidate);
-    if(!strcmp(id,"printers")||!strcmp(id,"pc-monitor")||!strcmp(id,"weather")||!strcmp(id,"pocket")||!strcmp(id,"music")||desk_links_card(id)){
+    if(!strcmp(id,"printers")||!strcmp(id,"ai-tasks")||!strcmp(id,"pc-monitor")||!strcmp(id,"weather")||!strcmp(id,"pocket")||!strcmp(id,"music")||desk_links_card(id)){
         if(!old||!old->builtin||strcmp(old->source,candidate.source)||!cJSON_Compare(old->manifest,candidate.manifest,1)){
             free_card(&candidate);
             snprintf(error,DESK_ERR,"Update this built-in card with the device software");
@@ -758,6 +758,10 @@ void desk_tick(Desk *d){
     desk_music_poll(d);
     desk_pocket_transfer_poll(desk_millis());
     uint64_t now=desk_millis();size_t i;int render=0;char error[DESK_ERR];cJSON *event,*usage;
+    if(d->agent_tasks&&now-d->agent_tasks_at>=600000){
+        cJSON_Delete(d->agent_tasks);d->agent_tasks=NULL;
+        desk_card_invalidate_auto(d,"ai-tasks");
+    }
     if(d->display.standby){
         if(d->direct.monitor)direct_close(&d->direct);
         if(d->pocket)desk_pocket_suspend(d);
@@ -928,7 +932,7 @@ void desk_tick(Desk *d){
                 if(live_watch&&!render&&desk_renderer_stopwatch(d,desk_clock_elapsed(d->clock)))continue;
                 /* This built-in has no tick mutation: the service owns elapsed
                  * time. Hidden cards never compile a Lua VM at stopwatch rate. */
-                if(!native_clock&&!desk_links_card(card->id)&&strcmp(card->id,"pc-monitor")&&strcmp(card->id,"weather")&&strcmp(card->id,"pocket")&&strcmp(card->id,"music")){event=dj_parse("{\"type\":\"tick\"}");if(!desk_card_event(d,card,event,error))snprintf(card->error,sizeof(card->error),"%s",error);cJSON_Delete(event);}
+                if(!native_clock&&!desk_links_card(card->id)&&strcmp(card->id,"ai-tasks")&&strcmp(card->id,"pc-monitor")&&strcmp(card->id,"weather")&&strcmp(card->id,"pocket")&&strcmp(card->id,"music")){event=dj_parse("{\"type\":\"tick\"}");if(!desk_card_event(d,card,event,error))snprintf(card->error,sizeof(card->error),"%s",error);cJSON_Delete(event);}
                 /* Timers still run in the background. Their grid tiles aren't
                  * visible while a detail page owns the display. */
                 if(card==active(d)||(!d->focused&&!strcmp(dj_str(d->settings,"layout","single"),"grid")))render=1;
@@ -959,6 +963,7 @@ cJSON *desk_health(Desk *d){cJSON *v=dj_parse("{\"ok\":true,\"deviceId\":\"t113-
     if(d->links)cJSON_AddItemToArray(caps,cJSON_CreateString("links.v1"));
     if(d->weather)cJSON_AddItemToArray(caps,cJSON_CreateString("weather.v1"));
     if(desk_find(d,"music"))cJSON_AddItemToArray(caps,cJSON_CreateString("music.v1"));
+    if(desk_find(d,"ai-tasks"))cJSON_AddItemToArray(caps,cJSON_CreateString("agent.tasks.v1"));
     if(desk_find(d,"pc-monitor")){
         cJSON_AddItemToArray(caps,cJSON_CreateString("computer.metrics.v1"));
         cJSON_AddItemToArray(caps,cJSON_CreateString("computer.metrics.v2"));
@@ -983,4 +988,4 @@ cJSON *desk_health(Desk *d){cJSON *v=dj_parse("{\"ok\":true,\"deviceId\":\"t113-
 #endif
     cJSON_AddItemToArray(caps,cJSON_CreateString("audio.capture-config"));cJSON_AddItemToArray(caps,cJSON_CreateString("companion.overlay"));cJSON_AddItemToArray(caps,cJSON_CreateString("companion.agent.cortico-native"));cJSON_AddItemToArray(caps,cJSON_CreateString("companion.memory"));{cJSON *pet=desk_companion_status(d);if(dj_bool(dj_get(pet,"status"),"available",0))cJSON_AddItemToArray(caps,cJSON_CreateString("companion.chat"));cJSON_Delete(pet);}
     return v;}
-void desk_close(Desk *d){size_t i;checkpoint_selection(d,desk_millis());direct_close(&d->direct);desk_links_close(d);desk_music_close(d);desk_pocket_close(d,1,NULL);if(d->tv)desk_tv_close(d);if(d->cast_avc)desk_cast_end(d);desk_weather_close(d);cJSON_Delete(d->computer);desk_backlight_close(d);desk_ui_close(d);desk_screen_terminal_close(d);desk_printer_editor_close(d);desk_printers_close(d);desk_notes_close(d);desk_clock_free(d->clock);d->clock=NULL;desk_companion_close(d);desk_providers_close(d);desk_renderer_close(d);desk_legacy_watch_close(d);desk_touch_close(d);desk_input_close(d);desk_display_release(d);free(d->kit_chunk.bytes);for(i=0;i<d->card_count;i++)free_card(d->cards+i);cJSON_Delete(d->settings);cJSON_Delete(d->data);cJSON_Delete(d->frame);memset(d,0,sizeof(*d));}
+void desk_close(Desk *d){size_t i;checkpoint_selection(d,desk_millis());direct_close(&d->direct);desk_links_close(d);desk_music_close(d);desk_pocket_close(d,1,NULL);if(d->tv)desk_tv_close(d);if(d->cast_avc)desk_cast_end(d);desk_weather_close(d);cJSON_Delete(d->computer);cJSON_Delete(d->agent_tasks);desk_backlight_close(d);desk_ui_close(d);desk_screen_terminal_close(d);desk_printer_editor_close(d);desk_printers_close(d);desk_notes_close(d);desk_clock_free(d->clock);d->clock=NULL;desk_companion_close(d);desk_providers_close(d);desk_renderer_close(d);desk_legacy_watch_close(d);desk_touch_close(d);desk_input_close(d);desk_display_release(d);free(d->kit_chunk.bytes);for(i=0;i<d->card_count;i++)free_card(d->cards+i);cJSON_Delete(d->settings);cJSON_Delete(d->data);cJSON_Delete(d->frame);memset(d,0,sizeof(*d));}

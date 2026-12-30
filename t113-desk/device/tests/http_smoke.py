@@ -62,7 +62,12 @@ def main():
             request("GET", "/v1/display", auth=False, expected=401)
             request("POST", "/v1/display", {"action": "off"}, auth=False, expected=401)
             state = request("GET", "/v1/state")
-            assert len(state["cards"]) == 7
+            expected_cards = {m.parent.name for m in args.cards.glob("*/manifest.json")} - {
+                "audio", "conversations", "stocks", "pocket"
+            }
+            installed = [c["manifest"]["id"] for c in state["cards"]]
+            assert {"clock", "ai-tasks"} <= expected_cards
+            assert sorted(installed) == sorted(expected_cards), (installed, expected_cards)
             for card in state["cards"]:
                 settings = dict(state["settings"], activeCardId=card["manifest"]["id"], showStatusBar=False)
                 request("PUT", "/v1/settings", settings)
@@ -107,7 +112,7 @@ def main():
         finally:
             child.terminate()
             child.communicate(timeout=10)
-    print("HTTP checks passed: seven local cards, authenticated reads/writes, atomic rejection, state restart, legacy unsupported, custom removal.")
+    print(f"HTTP checks passed: {len(installed)} local cards, authenticated reads/writes, atomic rejection, state restart, legacy unsupported, custom removal.")
 
 
 if __name__ == "__main__":

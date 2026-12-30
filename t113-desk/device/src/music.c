@@ -41,8 +41,8 @@ typedef struct DeskMusic {
     unsigned ticket;
     int capture,allowed,speaker,request;
     Library *library;
-    int scan,selected,page,queue,repeat,remote,large,buffering;
-    unsigned generation,cover_ack; char source[24];
+    int scan,selected,page,queue,repeat,remote,large,buffering,was_visible;
+    unsigned generation,cover_ack,cue_sheet; char source[64],album[256],lyric_state[16],lyric_source[16];
     Song local,pc;
     Stream *stream;
     unsigned char levels[2][24];
@@ -105,11 +105,31 @@ static void parse_lrc(Song *s,char *text,int tags){
     }
     for(int i=0;i<l->count;i++)l->lines[i].time-=offset;
     qsort(l->lines,l->count,sizeof(Cue),cmp_line);
+    /* Once sorted, reuse the stable tie-breaker as a distinct cue index.
+     * Translations advance together; duplicate words still get a new beat. */
+    int group=0;
+    for(int i=0;i<l->count;i++){
+        if(!i||l->lines[i-1].time!=l->lines[i].time)group++;
+        l->lines[i].order=group;
+    }
 }
-static void lyric_window(cJSON *out,const Lyrics *l,int ms){
-    cJSON *rows=cJSON_AddArrayToObject(out,"lines");int lo=0,hi=l->count;
+// Find the next distinct cue for both rendering and scheduling. Never poll
+// the whole Lua card at spectrum frequency in order to advance one line.
+static int after_cue(const Lyrics *l,int ms){
+    int lo=0,hi=l->count;
     while(lo<hi){int mid=(lo+hi)/2;if(l->lines[mid].time<=ms)lo=mid+1;else hi=mid;}
+    return lo;
+}
+static unsigned cue_interval(const Lyrics *l,unsigned pos,unsigned delay){
+    int next=after_cue(l,(int)pos);
+    if(next==l->count)return delay;
+    unsigned wait=(unsigned)l->lines[next].time-pos;
+    return wait<32?32:wait<delay?wait:delay;
+}
+static void lyric_window(cJSON *out,const Lyrics *l,int ms,unsigned sheet){
+    cJSON *rows=cJSON_AddArrayToObject(out,"lines");int lo=after_cue(l,ms);
     int at=lo-1;while(at>0&&l->lines[at-1].time==l->lines[at].time)at--;
+    if(at>=0&&sheet)cJSON_AddNumberToObject(out,"cueRevision",(sheet&0xfffffu)*1024u+l->lines[at].order);
     int first=at;
     for(int i=0;i<2&&first>0;i++){
         first--;while(first>0&&l->lines[first-1].time==l->lines[first].time)first--;
@@ -212,7 +232,7 @@ static void cover_remote(Music *m,const char *text,unsigned rev){
     if(m->pc.revision!=prior)m->cover_ack=rev;
 }
 static void select_song(Music *m,int i){
-    m->dragging=0;m->seek_until=0;m->resume=0;m->selected=i;m->page=i/PAGE;song_clear(&m->local);
+    m->cue_sheet++;m->dragging=0;m->seek_until=0;m->resume=0;m->selected=i;m->page=i/PAGE;song_clear(&m->local);
     const char *file=m->library->tracks[i].file;char name[256];strcpy(name,file);*strrchr(name,'.')=0;
     char *split=strstr(name," - ");if(split){*split=0;strcpy(m->local.artist,name);}
     strcpy(m->local.title,split?split+3:name);
@@ -338,9 +358,14 @@ unsigned desk_music_interval(Desk *d,DeskCard *card){
     Music *m=d->music;
     if(!m||(!m->stream&&!m->remote))return 60000;
     if(!m->stream&&!desk_music_remote(d))return 60000;
-    if(d->focused&&!strcmp(dj_str(d->settings,"activeCardId",""),card->id))
-        return m->stream||m->pc_play?500:1200;
-    return 1200;
+    int focus=d->focused&&!strcmp(dj_str(d->settings,"activeCardId",""),card->id);
+    int playing=m->remote?m->pc_play:m->stream!=NULL;
+    unsigned delay=focus&&playing?500:1200;
+    if(!playing||m->dragging||m->queue)return delay;
+    const Song *song=m->remote?&m->pc:&m->local;
+    if(!song->lyrics.count||(m->remote&&!song->duration))return delay;
+    unsigned pos=m->remote?m->pc_pos+(unsigned)(desk_millis()-m->received):LOAD(m->stream->pos);
+    return cue_interval(&song->lyrics,pos,delay);
 }
 #ifdef MUSIC_ALSA
 static void start_stream(Music *m,Desk *d,FILE *f){
@@ -377,15 +402,20 @@ static int live(Music *m,uint64_t now){return m->received&&now>=m->received&&now
 static void clear_pc(Music *m){
     m->dragging=0;m->seek_until=0;
     m->pc_meter=0;m->approximate=0;
-    m->cover_ack=0;m->buffering=0;*m->source=0;
-    song_clear(&m->pc);m->key[0]=m->pending[0]=0;m->pc_pos=m->received=0;
+    m->cover_ack=0;m->buffering=0;*m->source=*m->album=*m->lyric_state=*m->lyric_source=0;
+    song_clear(&m->pc);m->key[0]=m->pending[0]=0;m->pc_pos=m->received=0;m->was_visible=0;
     m->pc_play=m->pc_seek=m->prev=m->next=m->toggle=0;
 }
+/* A hidden music card may receive track metadata but never PCM or spectrum.
+ * Keep this permission separate from the live output/foreground predicate. */
+int desk_music_metadata(Desk *d){
+    DeskCard *c=desk_find(d,"music");
+    return (!d->music||d->music->remote)&&c&&c->builtin&&c->enabled&&!d->display.standby&&
+        d->display.state==DESK_DISPLAY_ACTIVE&&!d->settings_ui&&!d->screen_terminal&&!d->pocket&&
+        !d->tv&&!d->cast_sequence&&!d->clock_notice_visible&&!strcmp(dj_str(d->settings,"mode","cards"),"cards");
+}
 int desk_music_remote(Desk *d){
-    Music *m=d->music;DeskCard *c=desk_find(d,"music");
-    if(!m||!m->remote||!c||!c->builtin||!c->enabled||d->display.standby||d->display.state!=DESK_DISPLAY_ACTIVE||
-       d->settings_ui||d->screen_terminal||d->pocket||d->tv||d->cast_sequence||d->clock_notice_visible||
-       strcmp(dj_str(d->settings,"mode","cards"),"cards"))return 0;
+    if(!desk_music_metadata(d))return 0;
     if(d->focused||!d->home.enabled)return !strcmp(dj_str(d->settings,"activeCardId",""),"music");
     const cJSON *nodes=dj_get(d->frame,"nodes");
     for(const cJSON *n=nodes?nodes->child:NULL;n;n=n->next)
@@ -397,10 +427,21 @@ void desk_music_poll(Desk *d){
     DeskCard *card=desk_find(d,"music");
     if(!card||!card->enabled||!card->builtin){desk_music_close(d);return;}
     if(d->display.standby||d->pocket||d->tv||d->cast_sequence||d->clock_notice_visible||strcmp(dj_str(d->settings,"mode","cards"),"cards")){
-        desk_music_pause(d);if(m->remote)clear_pc(m);return;
+        desk_music_pause(d);
+        if(m->remote&&m->received){clear_pc(m);desk_renderer_music_changed(d);desk_card_invalidate(d,"music");}
+        return;
     }
-    if(m->received&&!live(m,desk_millis())){output_reset(m);clear_pc(m);card->next_refresh=0;}
-    if(m->output&&!desk_music_remote(d))output_close(m);
+    if(m->received&&!live(m,desk_millis())){
+        output_reset(m);clear_pc(m);desk_renderer_music_changed(d);card->next_refresh=0;desk_card_invalidate(d,"music");
+    }
+    /* A hidden card uses a long timer. Re-arm on the first visible tick,
+     * even when title, cover and playback state haven't changed. */
+    int visible=m->remote&&m->received&&desk_music_remote(d);
+    if(visible&&!m->was_visible){card->next_refresh=0;desk_card_invalidate(d,"music");}
+    m->was_visible=visible;
+    if(m->remote&&(m->output||m->capture||m->allowed||m->pc_meter)&&!visible){
+        output_reset(m);m->pc_meter=0;
+    }
     output_poll(m,d);
     if(!m->stream)return;
 #ifdef MUSIC_ALSA
@@ -494,17 +535,24 @@ static void snapshot_meter(Desk *d,cJSON *v,Music *m){
 /* Song key is a host-issued opaque id. Do not accept a delayed command for
  * another track, or apply a queued click again after a transport retry. */
 cJSON *desk_music_exchange(Desk *d,const cJSON *body){
-    if(!desk_music_remote(d)||!cJSON_IsObject(body))return NULL;
-    Music *m=d->music;uint64_t now=desk_millis();
+    if(!cJSON_IsObject(body)||!desk_music_metadata(d))return NULL;
+    int visible=desk_music_remote(d);
+    if(!visible&&!dj_bool(body,"metadataWhileHidden",0))return NULL;
+    Music *m=session(d);if(!m)return NULL;
+    uint64_t now=desk_millis();
     const char *key=dj_str(body,"key",""),*title=dj_str(body,"title",""),*artist=dj_str(body,"artist",""),*lrc=dj_str(body,"lrc",NULL);
     double pos=dj_num(body,"positionMs",0),duration=dj_num(body,"durationMs",0);
     if(strlen(key)>80||strlen(title)>1024||strlen(artist)>1024||pos<0||pos>86400000||duration<0||duration>86400000||
        !utf_ok(key)||!utf_ok(title)||!utf_ok(artist)||(lrc&&strlen(lrc)>MAX_LRC)||(*key&&!*title))return NULL;
+    const char *album=dj_str(body,"album",""),*state=dj_str(body,"lyricsState",""),*origin=dj_str(body,"lyricsSource","");
+    if(strlen(album)>1024||!utf_ok(album)||strlen(state)>=sizeof m->lyric_state||!utf_ok(state)||
+       strlen(origin)>=sizeof m->lyric_source||!utf_ok(origin))return NULL;
     int expired=!live(m,now);
     int changed=strcmp(key,m->key)||expired;
-    int redraw=changed||lrc||m->pc_play!=dj_bool(body,"playing",0)||m->toggle!=dj_bool(body,"toggle",0)||
-        m->capture!=dj_bool(body,"capture",0)||m->prev!=dj_bool(body,"previous",0)||m->next!=dj_bool(body,"next",0)||
-        m->buffering!=dj_bool(body,"buffering",0)||m->pc.duration!=(unsigned)duration||dj_bool(body,"failed",0)||dj_bool(body,"noLyrics",0);
+    unsigned expected=m->pc_pos+(m->pc_play&&m->pc.duration&&!expired?(unsigned)(now-m->received):0);
+    int redraw=changed||lrc||fabs(pos-expected)>650||strcmp(state,m->lyric_state)||strcmp(origin,m->lyric_source)||m->pc_play!=dj_bool(body,"playing",0)||m->toggle!=dj_bool(body,"toggle",0)||
+        m->capture!=(visible&&dj_bool(body,"capture",0))||m->prev!=dj_bool(body,"previous",0)||m->next!=dj_bool(body,"next",0)||
+        m->buffering!=dj_bool(body,"buffering",0)||m->pc.duration!=(unsigned)duration||dj_bool(body,"failed",0);
     if(expired&&m->received)output_reset(m);
     if(changed){clear_pc(m);strcpy(m->key,key);m->message[0]=0;}
     const char *cover=dj_str(body,"cover",NULL),*source=dj_str(body,"source","");
@@ -512,9 +560,12 @@ cJSON *desk_music_exchange(Desk *d,const cJSON *body){
     if(cover&&*key&&rev>0&&rev<=INT_MAX)cover_remote(m,cover,(unsigned)rev);
     m->buffering=dj_bool(body,"buffering",0);
     copytext(m->source,sizeof m->source,utf_ok(source)?source:"");
-    double offered=dj_num(body,"outputTicket",0);
+    copytext(m->album,sizeof m->album,album);
+    copytext(m->lyric_state,sizeof m->lyric_state,state);
+    copytext(m->lyric_source,sizeof m->lyric_source,origin);
+    double offered=visible?dj_num(body,"outputTicket",0):0;
     unsigned ticket=offered>0&&offered<=INT_MAX&&floor(offered)==offered?(unsigned)offered:0;
-    int capture=dj_bool(body,"capture",0);
+    int capture=visible&&dj_bool(body,"capture",0);
     /* Capture can restart when the computer changes its audio endpoint.
      * A restart must not undo the user's mute on this authorization. */
     int allowed=ticket&&dj_bool(body,"speakerAllowed",0);
@@ -531,28 +582,34 @@ cJSON *desk_music_exchange(Desk *d,const cJSON *body){
     double rate=dj_num(body,"kbps",0);
     m->pc.kbps=*key&&rate>0&&rate<=100000?(unsigned)rate:0;
     m->approximate=dj_bool(body,"approximate",0);
-    m->pc_meter=!capture&&*key&&m->pc_play&&read_meter(m,dj_get(body,"levels"));
+    m->pc_meter=visible&&!capture&&*key&&m->pc_play&&read_meter(m,dj_get(body,"levels"));
     m->toggle=dj_bool(body,"toggle",0);m->prev=dj_bool(body,"previous",0);m->next=dj_bool(body,"next",0);
-    if(lrc&&*key){char *text=malloc(strlen(lrc)+1);if(text)parse_lrc(&m->pc,strcpy(text,lrc),0);}
+    if(lrc&&*key){char *text=malloc(strlen(lrc)+1);if(text){m->cue_sheet++;parse_lrc(&m->pc,strcpy(text,lrc),0);}}
     if(dj_bool(body,"failed",0))strcpy(m->message,"播放器没有接受操作");
-    if(dj_bool(body,"noLyrics",0)&&!m->pc.lyrics.count)strcpy(m->message,"未匹配到同步歌词");
+    if(dj_bool(body,"noLyrics",0)&&!*state&&!m->pc.lyrics.count){strcpy(m->message,"未匹配到同步歌词");redraw=1;}
     if(m->pc.lyrics.count&&lrc)m->message[0]=0;
     cJSON *reply=cJSON_CreateObject();cJSON_AddStringToObject(reply,"key",key);
-    cJSON_AddNumberToObject(reply,"rhythm",1);
+    cJSON_AddBoolToObject(reply,"visible",visible);
+    cJSON_AddNumberToObject(reply,"rhythm",visible?1:0);
     cJSON_AddNumberToObject(reply,"outputTicket",m->ticket);
     cJSON_AddBoolToObject(reply,"speaker",m->speaker);
     cJSON_AddBoolToObject(reply,"speakerActive",output_active(m));
     cJSON_AddBoolToObject(reply,"speakerRequested",m->request);
-    cJSON_AddBoolToObject(reply,"meter",!capture&&*key&&d->focused&&m->pc_play&&dj_bool(body,"meter",0));
+    cJSON_AddBoolToObject(reply,"meter",visible&&!capture&&*key&&d->focused&&m->pc_play&&dj_bool(body,"meter",0));
     cJSON_AddNumberToObject(reply,"coverRev",m->cover_ack);
     cJSON_AddBoolToObject(reply,"hasLyrics",m->pc.lyrics.count>0);
-    if(*m->pending&&now-m->queued<2400&&*key){
+    if(visible&&*m->pending&&now-m->queued<2400&&*key){
         cJSON_AddStringToObject(reply,"action",m->pending);
         if(!strcmp(m->pending,"seek"))cJSON_AddNumberToObject(reply,"ms",m->seek_ms);
     }
     *m->pending=0;
     if(m->seek_until&&(dj_bool(body,"failed",0)||fabs(pos-m->seek_ms)<700))m->seek_until=0;
-    if(redraw||cover){desk_find(d,"music")->next_refresh=0;desk_card_invalidate_auto(d,"music");}
+    if(redraw||cover){
+        desk_renderer_music_changed(d);
+        if(visible)desk_find(d,"music")->next_refresh=0;
+        if(changed||lrc||cover)desk_card_invalidate(d,"music");
+        else desk_card_invalidate_auto(d,"music");
+    }
     return reply;
 }
 void desk_music_action(Desk *d,const char *id,double fraction){
@@ -595,7 +652,9 @@ void desk_music_action(Desk *d,const char *id,double fraction){
         if(!((seek&&m->pc_seek)||(!strcmp(id,"toggle")&&m->toggle)||(!strcmp(id,"previous")&&m->prev)||
             (!strcmp(id,"next")&&m->next)||!strcmp(id,"lyrics")))return;
         if(*m->pending&&!seek&&desk_millis()-m->queued<2400)return;
-        strcpy(m->pending,seek?"seek":id);m->seek_ms=ms;m->queued=desk_millis();if(seek)m->seek_until=m->queued+1250;return;
+        strcpy(m->pending,seek?"seek":id);m->seek_ms=ms;m->queued=desk_millis();
+        if(seek){m->cue_sheet++;m->seek_until=m->queued+1250;}
+        return;
     }
     if(!strcmp(id,"scan")){scan_library(d,m);m->queue=count(m)>0;}
     else if(!strcmp(id,"library")){m->queue=!m->queue;m->page=m->selected/PAGE;}
@@ -606,6 +665,7 @@ void desk_music_action(Desk *d,const char *id,double fraction){
     else if(!strcmp(id,"toggle")){if(m->stream)stop_stream(m);else play(m,d,m->selected);}
     else if(n&&(!strcmp(id,"next")||!strcmp(id,"previous")))play(m,d,(m->selected+(!strcmp(id,"next")?1:n-1))%n);
     else if(seek){
+        m->cue_sheet++;
         if(!m->stream)m->resume=ms;
 #ifdef MUSIC_ALSA
         else STORE(m->stream->seek,ms+1);
@@ -661,6 +721,11 @@ cJSON *desk_music_snapshot(Desk *d){
     cJSON_AddBoolToObject(v,"speaker",connected&&m->speaker);
     cJSON_AddBoolToObject(v,"speakerActive",connected&&output_active(m));
     cJSON_AddStringToObject(v,"source",r?m->source:"");
+    if(r){
+        cJSON_AddStringToObject(v,"album",m->album);
+        cJSON_AddStringToObject(v,"lyricsState",m->lyric_state);
+        cJSON_AddStringToObject(v,"lyricsSource",m->lyric_source);
+    }
     cJSON_AddBoolToObject(v,"remote",r);cJSON_AddBoolToObject(v,"connected",connected);
     cJSON_AddBoolToObject(v,"scanned",m->scan);cJSON_AddBoolToObject(v,"limited",m->library&&m->library->limited);
     cJSON_AddStringToObject(v,"title",s->title);cJSON_AddStringToObject(v,"artist",s->artist);
@@ -674,6 +739,7 @@ cJSON *desk_music_snapshot(Desk *d){
         for(int i=m->page*PAGE;i<n&&i<m->page*PAGE+PAGE;i++)
             cJSON_AddItemToArray(files,cJSON_CreateString(m->library->tracks[i].file));
     }
-    if(!r||s->duration)lyric_window(v,&s->lyrics,(int)pos);
+    if(!r||s->duration)lyric_window(v,&s->lyrics,(int)pos,
+        playing&&!m->dragging&&now>=m->seek_until?m->cue_sheet:0);
     return v;
 }

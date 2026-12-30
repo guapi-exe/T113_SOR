@@ -27,5 +27,7 @@ int desk_music_focus(void *user,int notification);
 unsigned desk_music_interval(Desk *d,DeskCard *card);
 void desk_music_close(Desk *d);
 int desk_music_remote(Desk *d);
+int desk_music_metadata(Desk *d);
+void desk_renderer_music_changed(Desk *d);
 cJSON *desk_music_exchange(Desk *d,const cJSON *sample);
 #endif

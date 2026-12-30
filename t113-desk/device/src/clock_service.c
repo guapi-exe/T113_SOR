@@ -37,8 +37,8 @@
 #define CLOCK_MAX_MS UINT64_C(604800000)
 #define CLOCK_SAFE_INT UINT64_C(9007199254740991)
 enum { IDLE=0, RUNNING=1, PAUSED=2, FINISHED=3 };
-enum { BEEP=0, CHIME=1, SILENT=2, CUSTOM=3, NOTIFICATION=4 };
-#include "notification_pcm.h"
+enum { BEEP=0, CHIME=1, SILENT=2, CUSTOM=3, NOTIFICATION=4, AGENT_DONE, AGENT_INPUT, AGENT_ERROR };
+#include "clock_bank.inc"
 typedef struct {int state,sound,volume,recovered;unsigned duration;uint64_t remaining;char label[97],custom[72];} ClockTimer;
 typedef struct {uint64_t elapsed,split;} ClockLap;
 typedef struct {int state,recovered;uint64_t elapsed;unsigned count;ClockLap laps[CLOCK_LAPS];} ClockStopwatch;
@@ -88,7 +88,7 @@ static int label_valid(const char *s){
     }return 1;
 }
 static int sound_value(const char *s){return !s?-1:!strcmp(s,"beep")?BEEP:!strcmp(s,"chime")?CHIME:!strcmp(s,"silent")?SILENT:desk_sound_id_valid(s)?CUSTOM:-1;}
-static const char *sound_name(int sound){static const char *names[]={"beep","chime","silent"};return sound==NOTIFICATION?"notification":names[sound>=0&&sound<=2?sound:SILENT];}
+static const char *sound_name(int sound){static const char *names[]={"beep","chime","silent"};static const char *notices[]={"notification","agent-done","agent-input","agent-error"};return sound>=NOTIFICATION&&sound<=AGENT_ERROR?notices[sound-NOTIFICATION]:names[sound>=0&&sound<=2?sound:SILENT];}
 static const char *state_name(int state){static const char *names[]={"idle","running","paused","finished"};return names[state>=0&&state<=3?state:IDLE];}
 static int state_value(const char *s,int timer){if(!s)return -1;for(int i=0;i<(timer?4:3);i++)if(!strcmp(s,state_name(i)))return i;return -1;}
 static uint64_t add_ms(uint64_t now,uint64_t amount){return UINT64_MAX-now<amount?UINT64_MAX:now+amount;}
@@ -336,16 +336,17 @@ static void sound_step(DeskClock *clock){
 #endif
     if(clock->data.ring_count&&clock->preview_until){clock->preview_until=0;sound_stop(clock);}
     for(unsigned i=0;i<clock->data.ring_count;i++){const ClockRing *r=clock->data.rings+i;if(r->expires>clock->mono&&r->sound!=SILENT&&r->volume>volume){selected=r->sound;volume=r->volume;custom=r->custom;}}
-    if(selected<0&&clock->preview_until>clock->mono){selected=!strcmp(clock->preview_sound,"notification")?NOTIFICATION:sound_value(clock->preview_sound);custom=clock->preview_sound;volume=(int)clock->preview_volume;preview=1;}
+    if(selected<0&&clock->preview_until>clock->mono){selected=notice_kind(clock->preview_sound);if(selected<0)selected=sound_value(clock->preview_sound);custom=clock->preview_sound;volume=(int)clock->preview_volume;preview=1;}
     if(selected<0||selected==SILENT||!volume||!sound_available(clock)){sound_stop(clock);return;}
     if(clock->next_tone&&clock->mono<clock->next_tone)return;
 #ifndef _WIN32
     if(clock->sound_pid>0)return;
 #endif
+    duration=tone_duration(selected);
     if(selected==CUSTOM&&!desk_sounds_resolve(clock->sounds,custom,&duration)){
         selected=BEEP;duration=1000;snprintf(clock->sound_error,sizeof(clock->sound_error),"自定义音效不可用，已改用提示音");
     }
-    if(clock->acquire&&!clock->acquire(clock->focus_user,selected==NOTIFICATION)){
+    if(clock->acquire&&!clock->acquire(clock->focus_user,selected>=NOTIFICATION)){
         clock->preview_until=0;return;
     }
     clock->next_tone=preview?clock->preview_until+1000:add_ms(clock->mono,duration+700);clock->audio_active=1;
@@ -441,10 +442,12 @@ cJSON *desk_clock_first_ring(DeskClock *clock){return desk_clock_has_ring(clock)
 uint64_t desk_clock_revision(const DeskClock *clock){return clock?clock->data.revision:0;}
 int desk_clock_stopwatch_running(const DeskClock *clock){return clock&&clock->data.stopwatch.state==RUNNING;}
 uint64_t desk_clock_elapsed(const DeskClock *clock){return clock?clock->data.stopwatch.elapsed:0;}
-void desk_clock_notification_sound(DeskClock *clock){
+void desk_clock_notification_sound(DeskClock *clock){desk_clock_notification_tone(clock,DSC_TONE_NOTICE);}
+void desk_clock_notification_tone(DeskClock *clock,int tone){
     if(!clock||clock->data.ring_count||clock->preview_until>clock->mono||!sound_available(clock))return;
-    strcpy(clock->preview_sound,"notification");
-    clock->preview_volume=55;clock->preview_until=add_ms(clock->mono,1500);clock->next_tone=0;
+    int kind=tone>=DSC_TONE_NOTICE&&tone<=DSC_TONE_FAILURE?NOTIFICATION+tone-DSC_TONE_NOTICE:NOTIFICATION;
+    strcpy(clock->preview_sound,sound_name(kind));
+    clock->preview_volume=55;clock->preview_until=add_ms(clock->mono,tone_duration(kind)+500);clock->next_tone=0;
     sound_step(clock);
 }
 
@@ -578,7 +581,7 @@ static uint64_t tone_millis(void){struct timespec t;if(clock_gettime(CLOCK_MONOT
 #include "media_output.inc"
 #endif
 static int play_sound(const char *sound,const char *volume,const char *state_directory){
-    char *end;long gain;int kind=sound&&!strcmp(sound,"notification")?NOTIFICATION:sound_value(sound);if(kind<0||!volume||!volume[0])return 2;errno=0;gain=strtol(volume,&end,10);if(errno||*end||gain<0||gain>100)return 2;if(!gain||kind==SILENT)return 0;
+    char *end;long gain;int kind=notice_kind(sound);if(kind<0)kind=sound_value(sound);if(kind<0||!volume||!volume[0])return 2;errno=0;gain=strtol(volume,&end,10);if(errno||*end||gain<0||gain>100)return 2;if(!gain||kind==SILENT)return 0;
 #if defined(__linux__) && defined(DESK_WITH_ALSA)
     {snd_pcm_t *pcm=NULL;snd_mixer_t *mixer=NULL;snd_ctl_t *ctl=NULL;ToneGate gates[2]={{0},{0}};ToneLevel levels[3]={{0},{0},{0}};int result=1;uint64_t started=tone_millis();unsigned frame=0;unsigned total=48000;FILE *source=NULL;int16_t buffer[512*2],mono[256];unsigned budget=1800;struct sigaction handler;
         memset(&handler,0,sizeof(handler));handler.sa_handler=tone_signal;sigemptyset(&handler.sa_mask);sigaction(SIGTERM,&handler,NULL);sigaction(SIGINT,&handler,NULL);tone_stopped=0;
@@ -592,21 +595,36 @@ static int play_sound(const char *sound,const char *volume,const char *state_dir
         /* Alarm volume is independent of muted media. Use this board's verified
          * unity DAC/headphone and digital baseline only while owning its PCM;
          * restore all prior playback levels afterwards. Never touch MIC/ADC. */
-        if(kind==NOTIFICATION)total=(unsigned)sizeof(notification_pcm)*4;
-        if(snd_ctl_open(&ctl,"hw:0",0)<0||(kind!=NOTIFICATION&&!tone_level_set(ctl,"DAC volume",159,levels))||
+        LocalTone tone=local_tone(kind);
+        if(tone.bytes){total=tone.length*3;budget=total/48+1200;}
+#ifndef DSC_USER_TONES
+        if(kind>=NOTIFICATION)total=(unsigned)sizeof(notification_pcm)*4;
+#endif
+        if(snd_ctl_open(&ctl,"hw:0",0)<0||(kind<NOTIFICATION&&!tone_level_set(ctl,"DAC volume",159,levels))||
            !tone_level_set(ctl,"Headphone volume",7,levels+1)||!tone_level_set(ctl,"digital volume",61,levels+2))goto done;
         if(!snd_mixer_open(&mixer,0)&&!snd_mixer_attach(mixer,"hw:0")&&!snd_mixer_selem_register(mixer,NULL,NULL)&&!snd_mixer_load(mixer)){gate_enable(mixer,"Headphone",gates);gate_enable(mixer,"HpSpeaker",gates+1);}
         while(frame<total&&!tone_stopped&&tone_millis()-started<budget){
             unsigned count=total-frame;if(count>512)count=512;
             if(source){if(fread(mono,sizeof(int16_t),count/2,source)!=count/2)goto done;for(unsigned i=0;i<count;i++){double fade=fmin(1.0,fmin((frame+i)/960.0,(total-frame-i)/960.0));double a=mono[i/2],b=mono[(i/2+1<count/2)?i/2+1:i/2];int16_t sample=(int16_t)((i%2?(a+b)/2:a)*gain/100.0*fade*0.8);buffer[2*i]=buffer[2*i+1]=sample;}}
-            else if(kind==NOTIFICATION){
+            else if(tone.bytes){
+                for(unsigned i=0;i<count;i++){
+                    unsigned n=(frame+i)/3,part=(frame+i)%3;
+                    int a=tone_linear(tone.bytes[n]),b=n+1<tone.length?tone_linear(tone.bytes[n+1]):0;
+                    int16_t sample=(int16_t)(((3-(int)part)*a+(int)part*b)*(int)gain/300);
+                    buffer[i*2]=buffer[i*2+1]=sample;
+                }
+            }
+#ifndef DSC_USER_TONES
+            else if(kind>=NOTIFICATION){
                 for(unsigned i=0;i<count;i++){
                     unsigned n=(frame+i)/4,part=(frame+i)%4;
                     int a=notification_pcm[n],b=n+1<sizeof(notification_pcm)?notification_pcm[n+1]:0;
                     int16_t sample=(int16_t)(((4-(int)part)*a+(int)part*b)*64*(int)gain/100);
                     buffer[i*2]=buffer[i*2+1]=sample;
                 }
-            }else for(unsigned i=0;i<count;i++){
+            }
+#endif
+            else for(unsigned i=0;i<count;i++){
                 double time=(frame+i)/48000.0,active=time-0.12,amp=0,frequency=880;
                 if(kind==BEEP){double part=fmod(active,0.34);if(active>=0&&part<0.22){amp=fmin(1.0,fmin(part/0.015,(0.22-part)/0.03));}}
                 else if(active>=0&&active<0.8){frequency=active<0.26?659.255:active<0.52?830.609:987.767;double part=fmod(active,0.26);amp=fmin(1.0,part/0.012)*exp(-4.0*part);}
@@ -670,8 +688,9 @@ int desk_clock_sounds_route(DeskClock *c,const char *method,const char *path,con
         if(kind<0||!natural(body,"volume",100,&volume)){sound_error_reply(result,status,400,"试听参数无效");return 1;}
         if(c->data.ring_count){sound_error_reply(result,status,409,"正在响铃，请先关闭提醒");return 1;}
         if(!sound_available(c)){sound_error_reply(result,status,503,"设备扬声器不可用");return 1;}
+        duration=tone_duration(kind);
         if(kind==CUSTOM&&!desk_sounds_resolve(c->sounds,sound,&duration)){sound_error_reply(result,status,404,"自定义音效不可用，请重新导入");return 1;}
-        sound_stop(c);c->sound_error[0]=0;strcpy(c->preview_sound,sound);c->preview_volume=(unsigned)volume;c->preview_until=kind==SILENT||!volume?0:add_ms(mono,duration+150);sound_step(c);*result=preview_status(c);return 1;
+        sound_stop(c);c->sound_error[0]=0;strcpy(c->preview_sound,sound);c->preview_volume=(unsigned)volume;c->preview_until=kind==SILENT||!volume?0:add_ms(mono,duration+(kind==CHIME?500:150));sound_step(c);*result=preview_status(c);return 1;
     }
     return 0;
 }

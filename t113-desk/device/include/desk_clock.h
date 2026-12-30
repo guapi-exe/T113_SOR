@@ -29,6 +29,8 @@ cJSON *desk_clock_first_ring(DeskClock *clock); /* owned clone, or NULL; no tick
 uint64_t desk_clock_revision(const DeskClock *clock);
 int desk_clock_stopwatch_running(const DeskClock *clock);
 uint64_t desk_clock_elapsed(const DeskClock *clock);
+enum { DSC_TONE_NOTICE=1, DSC_TONE_DONE, DSC_TONE_INPUT, DSC_TONE_FAILURE };
+void desk_clock_notification_tone(DeskClock *clock,int tone);
 void desk_clock_notification_sound(DeskClock *clock);
 /* Single event-loop owner, no internal API locks. Uses the offline IANA catalog.
  * Tick must be called regardless of selected card/video mode. */

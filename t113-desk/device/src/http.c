@@ -402,7 +402,7 @@ static void route(Desk *d,Client *c){
     if(!strcmp(c->path,"/v1/music")){
         if(c->origin||strcmp(c->method,"PUT")||!c->json_body||c->expected-c->header>96u*1024){error_response(c,400,"Invalid music sample");return;}
         uint64_t now=desk_millis();
-        if(now<rhythm_until&&!rhythm_current(c,now)&&desk_music_ready(d)){error_response(c,409,"Another player is connected");return;}
+        if(now<rhythm_until&&!rhythm_current(c,now)&&desk_music_metadata(d)){error_response(c,409,"Another player is connected");return;}
         body=dj_parse(c->input+c->header);result=desk_music_exchange(d,body);cJSON_Delete(body);
         if(result){
             snprintf(rhythm_owner,sizeof rhythm_owner,"%s",c->auth);rhythm_until=now+6000;
@@ -507,12 +507,14 @@ static void route(Desk *d,Client *c){
             result=cJSON_CreateObject();cJSON_AddItemToObject(result,"system",dj_clone(dj_get(d->data,"system")));
             cJSON_AddStringToObject(result,"deviceId",desk_management_id());cJSON_AddStringToObject(result,"version",DESK_VERSION);
             cJSON_AddNumberToObject(result,"hubVersion",1);
+            cJSON_AddBoolToObject(result,"agentTasks",task_enabled(d));
             cJSON_AddBoolToObject(result,"hubReady",hub_ready(d));
             cJSON_AddBoolToObject(result,"hubActive",!!d->hub_deadline);
             cJSON_AddBoolToObject(result,"hubResumable",hub_resumable(d,desk_millis()));
             cJSON_AddBoolToObject(result,"hubLibrary",!!d->pocket);
             cJSON_AddBoolToObject(result,"usageRateVisible",usage_rate_visible(d));
             cJSON_AddBoolToObject(result,"musicRemote",desk_music_remote(d));
+            cJSON_AddBoolToObject(result,"musicMetadata",desk_music_metadata(d));
             cJSON_AddBoolToObject(result,"computerMonitor",monitor_enabled(d));
             cJSON_AddNumberToObject(result,"computerMetricsVersion",2);
             cJSON_AddBoolToObject(result,"computerSensors",1);

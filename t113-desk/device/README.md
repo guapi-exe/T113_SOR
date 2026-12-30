@@ -161,7 +161,7 @@ Packages are validated, compiled and rendered in the sandbox before one atomic `
 
 ## Verification and source provenance
 
-`tests/runtime_tests.c` covers permissions, time zone offsets, module/global callbacks, integer roundtrip semantics, memory/instruction limits, literal-only string operations, cyclic output, input nesting, traversal rejection and all six LVGL node types. `tests/http_smoke.py` launches a separate temporary simulator and exercises seven built-in cards, authenticated reads/writes, bad-package rejection, event state, restart persistence, unsupported legacy mode and custom removal. It never uses a board or an existing state directory.
+`tests/runtime_tests.c` covers permissions, time zone offsets, module/global callbacks, integer roundtrip semantics, memory/instruction limits, literal-only string operations, cyclic output, input nesting, traversal rejection and all six LVGL node types. `tests/http_smoke.py` launches a separate temporary simulator and exercises the installed built-in cards (including the AI task monitor), authenticated reads/writes, bad-package rejection, event state, restart persistence, unsupported legacy mode and custom removal. It never uses a board or an existing state directory.
 
 FreeType builds also run `freetype-render-regression`: 48 oversized-text frames, 17 simultaneous requested sizes, 21 actual built-in card switches and native-width Chinese status guidance. Linux builds run `mode-resource-handoff` with pipe descriptors and a temporary mock helper; it checks GPIO release, reacquisition intent and failure rollback without opening GPIO, framebuffer or PWM devices.
 

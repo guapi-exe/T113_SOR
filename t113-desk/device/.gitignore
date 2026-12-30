@@ -3,3 +3,5 @@ device-state/
 __pycache__/
 *.pyc
 *.ppm
+/src/dsc_user_tones.h
+/src/dsc_user_tones.tmp
